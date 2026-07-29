@@ -3002,7 +3002,7 @@ impl SettingsPanel {
                                         .cursor_pointer()
                                         .on_mouse_down(
                                             MouseButton::Left,
-                                            cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                                            cx.listener(|_this, _: &MouseDownEvent, _, cx| {
                                                 let rx = cx.prompt_for_paths(
                                                     gpui::PathPromptOptions {
                                                         files: true,
