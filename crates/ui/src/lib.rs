@@ -6,6 +6,7 @@ mod collection;
 mod components;
 mod data_tools;
 mod forms;
+mod nav;
 mod search;
 mod session_view;
 mod settings_pages;
@@ -508,7 +509,7 @@ impl Render for RootView {
         } else {
             views::main_content(&view, section, cx).into_any_element()
         };
-        let sidebar = (!in_settings).then(|| views::sidebar(theme, &self.state, &user, cx));
+        let sidebar = (!in_settings).then(|| views::sidebar(&view, &self.state, window, cx));
 
         let mut overlays = Vec::new();
         if self.supplier_form.state.open {
