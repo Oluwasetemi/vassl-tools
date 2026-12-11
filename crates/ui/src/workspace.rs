@@ -10,9 +10,9 @@ use vassl_tools_core::{
     Supplier,
 };
 use vassl_tools_data::{
-    latest_audit, list_price_entries, list_products, list_projects, list_quotation_items,
-    list_quotations, list_stock_entries_for_product, list_suppliers, load_app_settings,
-    stock_on_hand,
+    latest_audit, list_audit, list_price_entries, list_products, list_projects,
+    list_quotation_items, list_quotations, list_stock_entries_for_product, list_suppliers,
+    load_app_settings, stock_on_hand, AUDIT_PAGE,
 };
 
 use crate::{
@@ -41,6 +41,8 @@ pub(crate) struct Workspace {
     /// Stock movements of the selected product.
     pub stock_history: Collection<StockEntry>,
     pub latest_audit: Option<AuditEntry>,
+    /// The audit trail, newest first; loaded for administrators only.
+    pub audit: Collection<AuditEntry>,
 }
 
 impl Workspace {
@@ -51,6 +53,7 @@ impl Workspace {
             Section::Pricebook => self.price_entries.error.as_deref(),
             Section::Quotations => self.quotations.error.as_deref(),
             Section::Projects => self.projects.error.as_deref(),
+            Section::AuditLog => self.audit.error.as_deref(),
             Section::Home | Section::Settings => None,
         }
     }
@@ -65,6 +68,7 @@ impl Workspace {
             Section::Pricebook => first_load(&self.price_entries),
             Section::Quotations => first_load(&self.quotations),
             Section::Projects => first_load(&self.projects),
+            Section::AuditLog => first_load(&self.audit),
             Section::Home | Section::Settings => false,
         }
     }
@@ -138,6 +142,7 @@ pub(crate) struct Selection {
     pub price_entry: Option<i64>,
     pub quotation: Option<i64>,
     pub project: Option<i64>,
+    pub audit: Option<i64>,
 }
 
 /// The record whose delete is waiting for confirmation.
@@ -277,6 +282,30 @@ impl RootView {
                     cx,
                     |conn| list_projects(conn),
                     |this, result, _, _| this.apply_projects(result),
+                );
+            }
+            Section::AuditLog => {
+                // Non-administrators would only be refused; the section is hidden from them.
+                if !self
+                    .session
+                    .as_ref()
+                    .is_some_and(|user| section.is_visible_to(user))
+                {
+                    return;
+                }
+                self.data.audit.start_loading();
+                self.run_db(
+                    window,
+                    cx,
+                    |conn| list_audit(conn, AUDIT_PAGE),
+                    |this, result, _, _| {
+                        this.data.audit.finish(result);
+                        keep_selection(
+                            &mut this.selection.audit,
+                            &this.data.audit.items,
+                            |entry| entry.id,
+                        );
+                    },
                 );
             }
             Section::Home | Section::Settings => {}

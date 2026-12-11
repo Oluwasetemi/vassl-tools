@@ -22,7 +22,7 @@ use std::{
     thread,
 };
 
-pub use audit::{latest_audit, log_audit};
+pub use audit::{latest_audit, list_audit, log_audit, AUDIT_PAGE};
 pub use auth::{
     change_own_password, create_first_admin, create_user, get_user, hash_password, list_users,
     reset_password, set_user_status, sign_in, update_user_permissions, user_count, verify_password,

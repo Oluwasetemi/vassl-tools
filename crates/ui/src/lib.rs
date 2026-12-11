@@ -28,7 +28,7 @@ use vassl_tools_data::{
 };
 
 use actions::{
-    NewRecord, OpenSearch, ShowDashboard, ShowInventory, ShowPricebook, ShowProjects,
+    NewRecord, OpenSearch, ShowAuditLog, ShowDashboard, ShowInventory, ShowPricebook, ShowProjects,
     ShowQuotations, ShowSettings, ShowSuppliers,
 };
 use forms::{
@@ -58,6 +58,7 @@ pub struct RootView {
     save: SaveState,
     supplier_filter: Entity<InputState>,
     supplier_sort_ascending: bool,
+    audit_filter: Entity<InputState>,
     supplier_form: SupplierForm,
     product_form: ProductForm,
     stock_form: StockForm,
@@ -99,6 +100,7 @@ impl RootView {
             save: SaveState::Idle,
             supplier_filter: text_input("Filter suppliers", window, cx),
             supplier_sort_ascending: true,
+            audit_filter: text_input("Filter by user, record or action", window, cx),
             supplier_form: SupplierForm::new(window, cx),
             product_form: ProductForm::new(window, cx),
             stock_form: StockForm::new(window, cx),
@@ -368,10 +370,25 @@ impl RootView {
         if !allowed {
             return;
         }
-        self.state.select(section);
-        self.pending_delete = None;
         if self.search.open {
             self.close_search(window, cx);
+        }
+        self.open_section(section, window, cx);
+    }
+
+    /// Switches to `section`. The audit log grows with every save elsewhere, so it is re-read
+    /// each time it is opened.
+    pub(crate) fn open_section(
+        &mut self,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reopened = self.state.selected_section == section;
+        self.state.select(section);
+        self.pending_delete = None;
+        if section == Section::AuditLog && !reopened {
+            self.reload_section(section, window, cx);
         }
         cx.notify();
     }
@@ -420,6 +437,7 @@ impl Render for RootView {
 
         let section = self.state.selected_section;
         let supplier_filter = self.supplier_filter.read(cx).value().to_string();
+        let audit_filter = self.audit_filter.read(cx).value().to_string();
         let view = ViewCtx {
             theme,
             user: &user,
@@ -429,6 +447,8 @@ impl Render for RootView {
             supplier_filter: &supplier_filter,
             supplier_filter_input: &self.supplier_filter,
             supplier_sort_ascending: self.supplier_sort_ascending,
+            audit_filter: &audit_filter,
+            audit_filter_input: &self.audit_filter,
             settings_form: &self.settings_form,
             save: self.save,
             compact: window.viewport_size().width < px(1180.),
@@ -490,6 +510,9 @@ impl Render for RootView {
             )
             .on_action(
                 cx.listener(|this, _: &ShowSuppliers, w, cx| this.show(Section::Suppliers, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowAuditLog, w, cx| this.show(Section::AuditLog, w, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &ShowSettings, w, cx| this.show(Section::Settings, w, cx)),

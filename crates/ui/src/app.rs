@@ -9,17 +9,19 @@ pub enum Section {
     Quotations,
     Projects,
     Suppliers,
+    AuditLog,
     Settings,
 }
 
 impl Section {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Home,
         Self::Inventory,
         Self::Pricebook,
         Self::Quotations,
         Self::Projects,
         Self::Suppliers,
+        Self::AuditLog,
         Self::Settings,
     ];
 
@@ -31,6 +33,7 @@ impl Section {
             Self::Quotations => "Quotations",
             Self::Projects => "Projects",
             Self::Suppliers => "Suppliers",
+            Self::AuditLog => "Audit log",
             Self::Settings => "Settings",
         }
     }
@@ -43,6 +46,7 @@ impl Section {
             Self::Quotations => "Build fast, traceable customer quotations.",
             Self::Projects => "Client jobs that group quotations and the stock they use.",
             Self::Suppliers => "Keep supplier contacts, terms, and reliability notes nearby.",
+            Self::AuditLog => "Who changed what, and when. Visible to administrators only.",
             Self::Settings => "Configure workspace preferences and data sources.",
         }
     }
@@ -55,6 +59,7 @@ impl Section {
             Self::Inventory => Some(Permission::Inventory),
             Self::Pricebook => Some(Permission::Pricebook),
             Self::Quotations | Self::Projects => Some(Permission::Quotations),
+            Self::AuditLog => Some(Permission::Admin),
             Self::Home | Self::Suppliers | Self::Settings => None,
         }
     }
