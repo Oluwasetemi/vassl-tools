@@ -4,10 +4,25 @@ use argon2::{
     Argon2,
 };
 use rand_core::OsRng;
-use rusqlite::{params, Connection};
-use vassl_tools_core::AuthUser;
+use rusqlite::{params, Connection, OptionalExtension as _};
+use vassl_tools_core::{AccountStatus, AuthUser, Permission, Permissions};
 
-use crate::audit::log_audit;
+use crate::{audit::log_audit, session, write};
+
+const MIN_USERNAME_LEN: usize = 3;
+const MIN_PASSWORD_LEN: usize = 6;
+
+const USER_COLUMNS: &str = "id, username, is_admin, can_inventory, can_pricebook, can_quotations, \
+     allow_delete, allow_price_edit, must_change_password, is_active";
+
+/// A user account to create.
+#[derive(Debug, Clone)]
+pub struct NewUser {
+    pub username: String,
+    pub password: String,
+    pub is_admin: bool,
+    pub permissions: Permissions,
+}
 
 pub fn hash_password(plain: &str) -> Result<String> {
     let salt = SaltString::generate(&mut OsRng);
@@ -26,250 +41,358 @@ pub fn verify_password(plain: &str, hash: &str) -> bool {
         .is_ok()
 }
 
+fn validate_password(password: &str) -> Result<()> {
+    if password.chars().count() < MIN_PASSWORD_LEN {
+        bail!("Password must be at least {MIN_PASSWORD_LEN} characters.");
+    }
+    Ok(())
+}
+
 pub fn user_count(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))?)
 }
 
 pub fn list_users(conn: &Connection) -> Result<Vec<AuthUser>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, username, is_admin, can_inventory, can_pricebook, can_quotations, \
-         allow_delete, allow_price_edit, must_change_password, is_active \
-         FROM users ORDER BY id",
-    )?;
+    let mut stmt = conn.prepare(&format!("SELECT {USER_COLUMNS} FROM users ORDER BY id"))?;
     let users = stmt
         .query_map([], user_from_row)?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(users)
 }
 
-pub fn verify_credentials(
-    conn: &Connection,
-    username: &str,
-    password: &str,
-) -> Result<Option<AuthUser>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, username, password_hash, is_admin, can_inventory, can_pricebook, can_quotations, \
-         allow_delete, allow_price_edit, must_change_password, is_active \
-         FROM users WHERE username = ?1 AND is_active = 1",
-    )?;
-    let mut rows = stmt.query([username])?;
-    let Some(row) = rows.next()? else {
+/// Checks a username and password and, on success, starts the session for this connection.
+///
+/// Returns `Ok(None)` for an unknown user, a wrong password or a deactivated account, without
+/// saying which, and spends the same hashing work in every case.
+pub fn sign_in(conn: &Connection, username: &str, password: &str) -> Result<Option<AuthUser>> {
+    let row: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT id, password_hash FROM users WHERE username = ?1 AND is_active = 1",
+            [username.trim()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+
+    let Some((id, hash)) = row else {
+        // Spend the same hashing work as the found-user path so usernames cannot be probed.
+        if let Some(dummy) = dummy_hash() {
+            verify_password(password, dummy);
+        }
         return Ok(None);
     };
-    let hash: String = row.get(2)?;
     if !verify_password(password, &hash) {
         return Ok(None);
     }
-    Ok(Some(AuthUser {
-        id: row.get(0)?,
-        username: row.get(1)?,
-        is_admin: row.get::<_, i64>(3)? != 0,
-        can_inventory: row.get::<_, i64>(4)? != 0,
-        can_pricebook: row.get::<_, i64>(5)? != 0,
-        can_quotations: row.get::<_, i64>(6)? != 0,
-        allow_delete: row.get::<_, i64>(7)? != 0,
-        allow_price_edit: row.get::<_, i64>(8)? != 0,
-        must_change_password: row.get::<_, i64>(9)? != 0,
-        is_active: row.get::<_, i64>(10)? != 0,
-    }))
+    session::start(conn, id)?;
+    Ok(Some(get_user(conn, id)?))
 }
 
-pub fn create_admin_user(conn: &Connection, username: &str, password: &str) -> Result<AuthUser> {
-    create_user(conn, username, password, true, true, true, true, true, true)
+/// A real argon2 hash used only to equalise sign-in timing for unknown usernames.
+fn dummy_hash() -> Option<&'static str> {
+    static HASH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    HASH.get_or_init(|| hash_password("timing-equaliser").ok())
+        .as_deref()
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn create_user(
-    conn: &Connection,
-    username: &str,
-    password: &str,
-    is_admin: bool,
-    can_inventory: bool,
-    can_pricebook: bool,
-    can_quotations: bool,
-    allow_delete: bool,
-    allow_price_edit: bool,
-) -> Result<AuthUser> {
-    if username.trim().len() < 3 {
-        bail!("username must be at least 3 characters");
+/// Creates the first administrator on an empty database and signs them in.
+pub fn create_first_admin(conn: &Connection, username: &str, password: &str) -> Result<AuthUser> {
+    write(conn, |conn| {
+        if user_count(conn)? > 0 {
+            bail!("An administrator already exists. Sign in instead.");
+        }
+        let id = insert_user(
+            conn,
+            &NewUser {
+                username: username.to_owned(),
+                password: password.to_owned(),
+                is_admin: true,
+                permissions: Permissions::ALL,
+            },
+        )?;
+        session::start(conn, id)?;
+        let user = get_user(conn, id)?;
+        log_audit(conn, "users", id, "create", None::<&AuthUser>, Some(&user))?;
+        Ok(user)
+    })
+}
+
+/// Creates a user. Requires administrator rights.
+pub fn create_user(conn: &Connection, user: &NewUser) -> Result<AuthUser> {
+    write(conn, |conn| {
+        session::require(conn, &[Permission::Admin])?;
+        let id = insert_user(conn, user)?;
+        let created = get_user(conn, id)?;
+        log_audit(
+            conn,
+            "users",
+            id,
+            "create",
+            None::<&AuthUser>,
+            Some(&created),
+        )?;
+        Ok(created)
+    })
+}
+
+fn insert_user(conn: &Connection, user: &NewUser) -> Result<i64> {
+    let username = user.username.trim();
+    if username.chars().count() < MIN_USERNAME_LEN {
+        bail!("Username must be at least {MIN_USERNAME_LEN} characters.");
     }
-    if password.len() < 6 {
-        bail!("password must be at least 6 characters");
-    }
-    let hash = hash_password(password)?;
-    let now = chrono::Utc::now().to_rfc3339();
+    validate_password(&user.password)?;
+    let hash = hash_password(&user.password)?;
+    let p = user.permissions;
     conn.execute(
-        "INSERT INTO users (username, password_hash, is_admin, can_inventory, can_pricebook, can_quotations, \
-         allow_delete, allow_price_edit, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![username.trim(), hash, bool_i64(is_admin), bool_i64(can_inventory), bool_i64(can_pricebook), bool_i64(can_quotations), bool_i64(allow_delete), bool_i64(allow_price_edit), now],
-    )?;
-    let user = get_user(conn, conn.last_insert_rowid())?;
-    log_audit(
-        conn,
-        "users",
-        user.id,
-        "create",
-        Option::<&AuthUser>::None,
-        Some(&user),
-    )?;
-    Ok(user)
+        "INSERT INTO users (username, password_hash, is_admin, can_inventory, can_pricebook, \
+         can_quotations, allow_delete, allow_price_edit, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            username,
+            hash,
+            user.is_admin,
+            p.inventory,
+            p.pricebook,
+            p.quotations,
+            p.delete,
+            p.price_edit,
+            chrono::Utc::now().to_rfc3339(),
+        ],
+    )
+    .map_err(|err| match err {
+        rusqlite::Error::SqliteFailure(code, _)
+            if code.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            anyhow::anyhow!("The username \"{username}\" is already taken.")
+        }
+        other => other.into(),
+    })?;
+    Ok(conn.last_insert_rowid())
 }
 
-#[allow(clippy::too_many_arguments)]
+/// Changes a non-admin user's grants. Requires administrator rights.
 pub fn update_user_permissions(
     conn: &Connection,
     id: i64,
-    can_inventory: bool,
-    can_pricebook: bool,
-    can_quotations: bool,
-    allow_delete: bool,
-    allow_price_edit: bool,
+    permissions: Permissions,
 ) -> Result<AuthUser> {
-    let old = get_user(conn, id)?;
-    conn.execute(
-        "UPDATE users SET can_inventory = ?1, can_pricebook = ?2, can_quotations = ?3, \
-         allow_delete = ?4, allow_price_edit = ?5 WHERE id = ?6 AND is_admin = 0",
-        params![
-            bool_i64(can_inventory),
-            bool_i64(can_pricebook),
-            bool_i64(can_quotations),
-            bool_i64(allow_delete),
-            bool_i64(allow_price_edit),
-            id
-        ],
-    )?;
-    let updated = get_user(conn, id)?;
-    log_audit(
-        conn,
-        "users",
-        id,
-        "update_permissions",
-        Some(&old),
-        Some(&updated),
-    )?;
-    Ok(updated)
+    write(conn, |conn| {
+        session::require(conn, &[Permission::Admin])?;
+        let old = get_user(conn, id)?;
+        conn.execute(
+            "UPDATE users SET can_inventory = ?1, can_pricebook = ?2, can_quotations = ?3, \
+             allow_delete = ?4, allow_price_edit = ?5 WHERE id = ?6 AND is_admin = 0",
+            params![
+                permissions.inventory,
+                permissions.pricebook,
+                permissions.quotations,
+                permissions.delete,
+                permissions.price_edit,
+                id
+            ],
+        )?;
+        let updated = get_user(conn, id)?;
+        log_audit(
+            conn,
+            "users",
+            id,
+            "update_permissions",
+            Some(&old),
+            Some(&updated),
+        )?;
+        Ok(updated)
+    })
 }
 
-pub fn set_user_active(conn: &Connection, id: i64, active: bool) -> Result<AuthUser> {
-    let old = get_user(conn, id)?;
-    conn.execute(
-        "UPDATE users SET is_active = ?1 WHERE id = ?2 AND is_admin = 0",
-        params![bool_i64(active), id],
-    )?;
-    let updated = get_user(conn, id)?;
-    log_audit(
-        conn,
-        "users",
-        id,
-        if active { "reactivate" } else { "deactivate" },
-        Some(&old),
-        Some(&updated),
-    )?;
-    Ok(updated)
+/// Activates or deactivates a non-admin user. Requires administrator rights.
+pub fn set_user_status(conn: &Connection, id: i64, status: AccountStatus) -> Result<AuthUser> {
+    write(conn, |conn| {
+        session::require(conn, &[Permission::Admin])?;
+        let old = get_user(conn, id)?;
+        conn.execute(
+            "UPDATE users SET is_active = ?1 WHERE id = ?2 AND is_admin = 0",
+            params![status == AccountStatus::Active, id],
+        )?;
+        let updated = get_user(conn, id)?;
+        let action = match status {
+            AccountStatus::Active => "reactivate",
+            AccountStatus::Deactivated => "deactivate",
+        };
+        log_audit(conn, "users", id, action, Some(&old), Some(&updated))?;
+        Ok(updated)
+    })
 }
 
+/// Sets a temporary password that must be changed at next sign-in. Requires administrator rights.
 pub fn reset_password(conn: &Connection, id: i64, password: &str) -> Result<()> {
-    let hash = hash_password(password)?;
-    conn.execute(
-        "UPDATE users SET password_hash = ?1, must_change_password = 1 WHERE id = ?2",
-        params![hash, id],
-    )?;
-    log_audit(
-        conn,
-        "users",
-        id,
-        "reset_password",
-        Option::<&AuthUser>::None,
-        Option::<&AuthUser>::None,
-    )?;
-    Ok(())
+    validate_password(password)?;
+    write(conn, |conn| {
+        session::require(conn, &[Permission::Admin])?;
+        let hash = hash_password(password)?;
+        conn.execute(
+            "UPDATE users SET password_hash = ?1, must_change_password = 1 WHERE id = ?2",
+            params![hash, id],
+        )?;
+        log_audit(conn, "users", id, "reset_password", None::<&AuthUser>, None)?;
+        Ok(())
+    })
 }
 
-pub fn change_password(
+/// Changes the signed-in user's own password.
+pub fn change_own_password(
     conn: &Connection,
-    id: i64,
     old_password: &str,
     new_password: &str,
-) -> Result<()> {
-    let stored: String = conn
-        .query_row(
-            "SELECT password_hash FROM users WHERE id = ?1",
-            [id],
-            |row| row.get(0),
-        )
-        .with_context(|| format!("user {id} not found"))?;
-    if !verify_password(old_password, &stored) {
-        bail!("current password is incorrect");
-    }
-    let hash = hash_password(new_password)?;
-    conn.execute(
-        "UPDATE users SET password_hash = ?1, must_change_password = 0 WHERE id = ?2",
-        params![hash, id],
-    )?;
-    log_audit(
-        conn,
-        "users",
-        id,
-        "change_password",
-        Option::<&AuthUser>::None,
-        Option::<&AuthUser>::None,
-    )?;
-    Ok(())
+) -> Result<AuthUser> {
+    validate_password(new_password)?;
+    write(conn, |conn| {
+        let user = session::require(conn, &[])?;
+        let stored: String = conn
+            .query_row(
+                "SELECT password_hash FROM users WHERE id = ?1",
+                [user.id],
+                |row| row.get(0),
+            )
+            .with_context(|| format!("user {} not found", user.id))?;
+        if !verify_password(old_password, &stored) {
+            bail!("The current password is incorrect.");
+        }
+        let hash = hash_password(new_password)?;
+        conn.execute(
+            "UPDATE users SET password_hash = ?1, must_change_password = 0 WHERE id = ?2",
+            params![hash, user.id],
+        )?;
+        log_audit(
+            conn,
+            "users",
+            user.id,
+            "change_password",
+            None::<&AuthUser>,
+            None,
+        )?;
+        get_user(conn, user.id)
+    })
 }
 
 pub fn get_user(conn: &Connection, id: i64) -> Result<AuthUser> {
-    Ok(conn.query_row(
-        "SELECT id, username, is_admin, can_inventory, can_pricebook, can_quotations, \
-         allow_delete, allow_price_edit, must_change_password, is_active FROM users WHERE id = ?1",
-        [id],
-        user_from_row,
-    )?)
+    find_user(conn, id)?.with_context(|| format!("user {id} not found"))
+}
+
+pub(crate) fn find_user(conn: &Connection, id: i64) -> Result<Option<AuthUser>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {USER_COLUMNS} FROM users WHERE id = ?1"),
+            [id],
+            user_from_row,
+        )
+        .optional()?)
 }
 
 fn user_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<AuthUser> {
     Ok(AuthUser {
         id: row.get(0)?,
         username: row.get(1)?,
-        is_admin: row.get::<_, i64>(2)? != 0,
-        can_inventory: row.get::<_, i64>(3)? != 0,
-        can_pricebook: row.get::<_, i64>(4)? != 0,
-        can_quotations: row.get::<_, i64>(5)? != 0,
-        allow_delete: row.get::<_, i64>(6)? != 0,
-        allow_price_edit: row.get::<_, i64>(7)? != 0,
-        must_change_password: row.get::<_, i64>(8)? != 0,
-        is_active: row.get::<_, i64>(9)? != 0,
+        is_admin: row.get(2)?,
+        permissions: Permissions {
+            inventory: row.get(3)?,
+            pricebook: row.get(4)?,
+            quotations: row.get(5)?,
+            delete: row.get(6)?,
+            price_edit: row.get(7)?,
+        },
+        must_change_password: row.get(8)?,
+        status: if row.get::<_, bool>(9)? {
+            AccountStatus::Active
+        } else {
+            AccountStatus::Deactivated
+        },
     })
-}
-
-fn bool_i64(value: bool) -> i64 {
-    if value {
-        1
-    } else {
-        0
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::migrate;
+    use crate::{latest_audit, migrate, session};
 
-    #[test]
-    fn auth_user_roundtrip() {
+    fn conn() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         migrate(&conn).unwrap();
+        conn
+    }
+
+    #[test]
+    fn first_admin_signs_in_and_is_audited_as_themselves() {
+        let conn = conn();
         assert_eq!(user_count(&conn).unwrap(), 0);
-        let user = create_admin_user(&conn, "admin", "secret123").unwrap();
-        assert!(user.is_admin);
-        assert!(verify_credentials(&conn, "admin", "secret123")
-            .unwrap()
-            .is_some());
-        assert!(verify_credentials(&conn, "admin", "wrong")
-            .unwrap()
-            .is_none());
-        change_password(&conn, user.id, "secret123", "newsecret").unwrap();
-        assert!(verify_credentials(&conn, "admin", "newsecret")
-            .unwrap()
-            .is_some());
+        let admin = create_first_admin(&conn, "admin", "secret123").unwrap();
+        assert!(admin.is_admin);
+        assert_eq!(session::current_user(&conn).unwrap().unwrap().id, admin.id);
+        assert_eq!(latest_audit(&conn).unwrap().unwrap().changed_by, "admin");
+        assert!(create_first_admin(&conn, "second", "secret123").is_err());
+    }
+
+    #[test]
+    fn sign_in_rejects_bad_credentials_without_starting_a_session() {
+        let conn = conn();
+        create_first_admin(&conn, "admin", "secret123").unwrap();
+        session::sign_out(&conn).unwrap();
+
+        assert!(sign_in(&conn, "admin", "wrong").unwrap().is_none());
+        assert!(sign_in(&conn, "nobody", "secret123").unwrap().is_none());
+        assert!(session::current_user(&conn).unwrap().is_none());
+
+        assert!(sign_in(&conn, "admin", "secret123").unwrap().is_some());
+        assert!(session::current_user(&conn).unwrap().is_some());
+    }
+
+    #[test]
+    fn only_admins_manage_users() {
+        let conn = conn();
+        create_first_admin(&conn, "admin", "secret123").unwrap();
+        let clerk = create_user(
+            &conn,
+            &NewUser {
+                username: "clerk".into(),
+                password: "secret123".into(),
+                is_admin: false,
+                permissions: Permissions {
+                    inventory: true,
+                    ..Permissions::default()
+                },
+            },
+        )
+        .unwrap();
+
+        sign_in(&conn, "clerk", "secret123").unwrap().unwrap();
+        let denied = reset_password(&conn, clerk.id, "another1").unwrap_err();
+        assert!(denied.to_string().contains("administrator"), "{denied}");
+    }
+
+    #[test]
+    fn password_rules_apply_to_every_path() {
+        let conn = conn();
+        let admin = create_first_admin(&conn, "admin", "secret123").unwrap();
+        assert!(reset_password(&conn, admin.id, "123").is_err());
+        assert!(change_own_password(&conn, "secret123", "123").is_err());
+        assert!(change_own_password(&conn, "wrong-old", "newsecret").is_err());
+        change_own_password(&conn, "secret123", "newsecret").unwrap();
+        assert!(sign_in(&conn, "admin", "newsecret").unwrap().is_some());
+    }
+
+    #[test]
+    fn deactivated_user_cannot_sign_in() {
+        let conn = conn();
+        create_first_admin(&conn, "admin", "secret123").unwrap();
+        let clerk = create_user(
+            &conn,
+            &NewUser {
+                username: "clerk".into(),
+                password: "secret123".into(),
+                is_admin: false,
+                permissions: Permissions::default(),
+            },
+        )
+        .unwrap();
+        set_user_status(&conn, clerk.id, AccountStatus::Deactivated).unwrap();
+        assert!(sign_in(&conn, "clerk", "secret123").unwrap().is_none());
     }
 }

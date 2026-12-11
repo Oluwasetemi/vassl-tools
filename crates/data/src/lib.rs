@@ -1,28 +1,34 @@
 pub mod audit;
 pub mod auth;
+pub mod legacy;
 mod migrations;
 pub mod price_book;
 pub mod products;
 pub mod projects;
 pub mod quotations;
+pub mod session;
 pub mod settings;
 pub mod stock_entries;
 pub mod suppliers;
 
-use anyhow::{Context as _, Result};
-use rusqlite::Connection;
+use anyhow::{anyhow, Context as _, Result};
+use futures_channel::oneshot;
 use std::{
+    future::Future,
     path::{Path, PathBuf},
+    pin::Pin,
     sync::mpsc::{self, Receiver, Sender},
+    task::{Context, Poll},
     thread,
 };
 
 pub use audit::{latest_audit, log_audit};
 pub use auth::{
-    change_password, create_admin_user, create_user, get_user, hash_password, list_users,
-    reset_password, set_user_active, update_user_permissions, user_count, verify_credentials,
-    verify_password,
+    change_own_password, create_first_admin, create_user, get_user, hash_password, list_users,
+    reset_password, set_user_status, sign_in, update_user_permissions, user_count, verify_password,
+    NewUser,
 };
+pub use legacy::{find_legacy_database, ImportReport, LegacyImport};
 pub use migrations::migrate;
 pub use price_book::{
     create_price_entry, delete_price_entry, get_price_entry, latest_price_entries,
@@ -34,29 +40,59 @@ pub use quotations::{
     add_quotation_item, create_quotation, delete_quotation, get_quotation, get_quotation_item,
     list_quotation_items, list_quotations, next_quotation_reference, update_quotation,
 };
+pub use rusqlite::Connection;
+pub use session::{current_user, require, sign_out, AccessError};
 pub use settings::{load_app_settings, save_app_settings, AppSettings};
 pub use stock_entries::{
     create_stock_entry, current_stock_for_product, get_stock_entry, list_stock_entries_for_product,
 };
 pub use suppliers::{
-    create_supplier, delete_supplier, get_supplier, list_suppliers, seed_demo_suppliers_if_empty,
-    update_supplier,
+    create_supplier, delete_supplier, get_supplier, list_suppliers, update_supplier,
 };
 
-/// Returns the default per-user database path for a worker running its own instance.
+/// Returns the default per-user database path.
 pub fn default_db_path() -> PathBuf {
     dirs::data_local_dir()
-        .unwrap_or_else(|| std::env::current_dir().expect("current directory is available"))
+        .unwrap_or_else(|| PathBuf::from("."))
         .join("VASSL")
         .join("vassl.db")
 }
 
+/// Runs `f` atomically. A call made inside an open transaction joins it instead of nesting, so
+/// repository functions can call each other and still commit or roll back as one unit.
+pub(crate) fn write<T>(conn: &Connection, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    if !conn.is_autocommit() {
+        return f(conn);
+    }
+    let tx = conn.unchecked_transaction()?;
+    let value = f(&tx)?;
+    tx.commit()?;
+    Ok(value)
+}
+
+/// Turns a UNIQUE constraint failure into `message`, leaving other errors as they are.
+pub(crate) fn unique_violation(message: String) -> impl FnOnce(rusqlite::Error) -> anyhow::Error {
+    move |err| match &err {
+        rusqlite::Error::SqliteFailure(code, _)
+            if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
+        {
+            anyhow!(message)
+        }
+        _ => err.into(),
+    }
+}
+
+/// What happened while the database was being opened.
+#[derive(Debug, Clone)]
+pub struct OpenReport {
+    pub path: PathBuf,
+    pub legacy_import: LegacyImport,
+}
+
 /// A non-blocking SQLite facade for the GPUI client.
 ///
-/// UI code submits closures and receives a channel immediately. The closure runs on a dedicated
-/// database thread with WAL mode enabled, keeping reads/writes off the render path. The interface is
-/// intentionally small so it can later evolve into a read-pool + single-writer scheduler without
-/// changing module stores.
+/// UI code submits closures and gets back a [`DbTask`] future at once. The closure runs on a
+/// dedicated database thread with WAL mode enabled, keeping reads and writes off the render path.
 #[derive(Clone)]
 pub struct DbExecutor {
     jobs: Sender<Job>,
@@ -64,57 +100,98 @@ pub struct DbExecutor {
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send + 'static>;
 
+/// Resolves to the result of a job submitted with [`DbExecutor::submit`].
+#[must_use = "a DbTask does nothing unless awaited"]
+pub struct DbTask<T>(oneshot::Receiver<Result<T>>);
+
+impl<T> Future for DbTask<T> {
+    type Output = Result<T>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.0).poll(cx).map(|received| {
+            received.unwrap_or_else(|_| Err(anyhow!("the database worker stopped")))
+        })
+    }
+}
+
 impl DbExecutor {
+    /// Opens `path` on a new worker thread and waits until it is migrated and ready, so a broken
+    /// database is reported here instead of failing silently later.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        Self::open_with_import(path, None).map(|(db, _)| db)
+    }
+
+    /// Opens the per-user database, importing the old app's data into it on first run.
+    pub fn open_default() -> Result<(Self, OpenReport)> {
+        Self::open_with_import(default_db_path(), find_legacy_database())
+    }
+
+    /// Opens `path`, then imports `legacy` into it if it is empty.
+    pub fn open_with_import(
+        path: impl AsRef<Path>,
+        legacy: Option<PathBuf>,
+    ) -> Result<(Self, OpenReport)> {
         let path = path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).context("failed to create database directory")?;
         }
 
-        let (tx, rx) = mpsc::channel::<Job>();
+        // ohmyrust:allow UNBOUNDED_CHANNEL reason="jobs are submitted one per user action; a bound would only block the UI thread"
+        let (jobs, rx) = mpsc::channel::<Job>();
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let worker_path = path.clone();
         thread::Builder::new()
             .name("vassl-db-worker".into())
-            .spawn(move || db_thread(path, rx))
+            .spawn(move || db_thread(worker_path, legacy, rx, ready_tx))
             .context("failed to spawn database worker")?;
 
-        Ok(Self { jobs: tx })
+        let legacy_import = ready_rx
+            .recv()
+            .context("database worker exited during startup")??;
+        Ok((
+            Self { jobs },
+            OpenReport {
+                path,
+                legacy_import,
+            },
+        ))
     }
 
-    pub fn open_default() -> Result<Self> {
-        Self::open(default_db_path())
-    }
-
-    pub fn submit<T, F>(&self, f: F) -> Receiver<Result<T>>
+    pub fn submit<T, F>(&self, f: F) -> DbTask<T>
     where
         T: Send + 'static,
         F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     {
-        let (tx, rx) = mpsc::channel();
-        let job = Box::new(move |conn: &mut Connection| {
-            let _ = tx.send(f(conn));
+        let (tx, rx) = oneshot::channel();
+        let job: Job = Box::new(move |conn: &mut Connection| {
+            // The caller may have stopped waiting (for example the view closed); that is fine.
+            tx.send(f(conn)).ok();
         });
-
-        if let Err(err) = self.jobs.send(job) {
-            let job = err.0;
-            // The receiver owned by the job is dropped here, so callers see disconnection.
-            drop(job);
-        }
-
-        rx
+        // If the worker is gone the job (and its sender) is dropped, which resolves the task
+        // with "the database worker stopped".
+        self.jobs.send(job).ok();
+        DbTask(rx)
     }
 }
 
-fn db_thread(path: PathBuf, rx: Receiver<Job>) {
+fn db_thread(
+    path: PathBuf,
+    legacy: Option<PathBuf>,
+    rx: Receiver<Job>,
+    ready: mpsc::SyncSender<Result<LegacyImport>>,
+) {
     let mut conn = match open_connection(&path) {
         Ok(conn) => conn,
         Err(err) => {
-            eprintln!(
-                "failed to open VASSL database at {}: {err:#}",
-                path.display()
-            );
+            // Startup is waiting on this channel; if it has gone there is nobody left to tell.
+            ready.send(Err(err)).ok();
             return;
         }
     };
+    let import = legacy::import_if_fresh(&mut conn, legacy.as_deref());
+    if ready.send(Ok(import)).is_err() {
+        return;
+    }
 
     for job in rx {
         job(&mut conn);
@@ -147,32 +224,89 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
 }
 
 #[cfg(test)]
+pub(crate) mod test_support {
+    use super::*;
+
+    /// A migrated in-memory database with a signed-in administrator called `admin`.
+    pub fn signed_in_conn() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        create_first_admin(&conn, "admin", "secret123").unwrap();
+        conn
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use futures_executor::block_on;
 
     #[test]
     fn settings_roundtrip() {
         let conn = Connection::open_in_memory().unwrap();
         migrate(&conn).unwrap();
-        set_setting(&conn, "current_user", "Operations").unwrap();
+        set_setting(&conn, "theme", "dark").unwrap();
         assert_eq!(
-            get_setting(&conn, "current_user").unwrap().as_deref(),
-            Some("Operations")
+            get_setting(&conn, "theme").unwrap().as_deref(),
+            Some("dark")
         );
     }
 
     #[test]
-    fn executor_runs_on_background_thread() {
-        let path = std::env::temp_dir().join(format!(
-            "vassl-test-{}.db",
-            chrono::Utc::now().timestamp_nanos_opt().unwrap()
-        ));
-        let db = DbExecutor::open(&path).unwrap();
-        let rx = db.submit(|conn| {
+    fn executor_runs_jobs_and_resolves_futures() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = DbExecutor::open(dir.path().join("vassl.db")).unwrap();
+        let task = db.submit(|conn| {
             set_setting(conn, "theme", "dark")?;
             get_setting(conn, "theme")
         });
-        assert_eq!(rx.recv().unwrap().unwrap().as_deref(), Some("dark"));
-        let _ = std::fs::remove_file(path);
+        assert_eq!(block_on(task).unwrap().as_deref(), Some("dark"));
+    }
+
+    #[test]
+    fn executor_reports_open_failures_instead_of_hiding_them() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory cannot be opened as a database file.
+        let err = DbExecutor::open(dir.path())
+            .err()
+            .expect("opening a directory must fail");
+        assert!(format!("{err:#}").contains("failed to open"), "{err:#}");
+    }
+
+    #[test]
+    fn failed_write_rolls_back_every_statement() {
+        let conn = test_support::signed_in_conn();
+        let audits_before: i64 = conn
+            .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))
+            .unwrap();
+        let result: Result<()> = write(&conn, |conn| {
+            set_setting(conn, "theme", "dark")?;
+            anyhow::bail!("boom")
+        });
+        assert!(result.is_err());
+        assert_eq!(get_setting(&conn, "theme").unwrap(), None);
+        let audits_after: i64 = conn
+            .query_row("SELECT COUNT(*) FROM audit_log", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(audits_before, audits_after);
+    }
+
+    #[test]
+    fn writes_require_a_signed_in_user() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        let err = create_supplier(
+            &conn,
+            vassl_tools_core::NewSupplier {
+                name: "Acme".into(),
+                contact_person: None,
+                email: None,
+                phone: None,
+                address: None,
+                notes: None,
+            },
+        )
+        .unwrap_err();
+        assert!(err.downcast_ref::<AccessError>().is_some(), "{err:#}");
     }
 }

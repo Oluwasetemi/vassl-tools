@@ -3,19 +3,9 @@ use rusqlite::{params, Connection};
 use serde::Serialize;
 use vassl_tools_core::AuditEntry;
 
-const LOCAL_WORKER: &str = "local worker";
+use crate::session::{self, AccessError};
 
-fn current_audit_user(conn: &Connection) -> Result<String> {
-    let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = 'current_user'")?;
-    let mut rows = stmt.query([])?;
-    Ok(rows
-        .next()?
-        .map(|row| row.get::<_, String>(0))
-        .transpose()?
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| LOCAL_WORKER.into()))
-}
-
+/// Records a change, attributed to the signed-in user. Fails when nobody is signed in.
 pub fn log_audit<T: Serialize>(
     conn: &Connection,
     table_name: &str,
@@ -24,6 +14,7 @@ pub fn log_audit<T: Serialize>(
     old_value: Option<&T>,
     new_value: Option<&T>,
 ) -> Result<()> {
+    let author = session::current_user(conn)?.ok_or(AccessError::SignedOut)?;
     let old_json = old_value.map(serde_json::to_string).transpose()?;
     let new_json = new_value.map(serde_json::to_string).transpose()?;
 
@@ -35,7 +26,7 @@ pub fn log_audit<T: Serialize>(
             table_name,
             record_id,
             action,
-            current_audit_user(conn)?,
+            author.username,
             chrono::Utc::now().to_rfc3339(),
             old_json,
             new_json,
