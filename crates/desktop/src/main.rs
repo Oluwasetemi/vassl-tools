@@ -2,6 +2,7 @@ use gpui::{
     actions, prelude::*, px, size, App, Bounds, KeyBinding, Menu, MenuItem, QuitMode,
     TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowOptions,
 };
+use gpui_component::Root;
 use gpui_platform::application;
 use vassl_tools_ui::RootView;
 
@@ -12,8 +13,10 @@ const APP_ID: &str = "dev.oluwasetemi.vassl-tools";
 
 fn main() {
     application()
+        .with_assets(gpui_kit_assets::Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
+            gpui_component::init(cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([
                 KeyBinding::new("cmd-q", Quit, None),
@@ -27,12 +30,12 @@ fn main() {
 }
 
 fn open_main_window(cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(1120.), px(760.)), cx);
+    let bounds = Bounds::centered(None, size(px(960.), px(640.)), cx);
 
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(820.), px(560.))),
+            window_min_size: Some(size(px(640.), px(420.))),
             window_background: WindowBackgroundAppearance::Blurred,
             app_id: Some(APP_ID.into()),
             titlebar: Some(TitlebarOptions {
@@ -44,7 +47,8 @@ fn open_main_window(cx: &mut App) {
         },
         |window, cx| {
             window.set_background_appearance(WindowBackgroundAppearance::Blurred);
-            cx.new(|cx| RootView::new(window, cx))
+            let view = cx.new(|cx| RootView::new(window, cx));
+            cx.new(|cx| Root::new(view, window, cx))
         },
     )
     .expect("failed to open VASSL Tools window");

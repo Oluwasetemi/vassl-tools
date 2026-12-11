@@ -67,6 +67,8 @@ pub enum ActivityTone {
 pub struct AppState {
     pub selected_section: Section,
     pub launches: u32,
+    pub db_status: &'static str,
+    pub sidebar_collapsed: bool,
 }
 
 impl AppState {
@@ -74,6 +76,8 @@ impl AppState {
         Self {
             selected_section: Section::Home,
             launches: 0,
+            db_status: "WAL background worker ready",
+            sidebar_collapsed: false,
         }
     }
 
@@ -85,27 +89,31 @@ impl AppState {
         self.launches += 1;
     }
 
+    pub fn toggle_sidebar(&mut self) {
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+    }
+
     pub fn metrics(&self) -> [Metric; 4] {
         [
             Metric {
-                label: "Open RFQs",
-                value: "18",
-                detail: "6 need price validation",
+                label: "Core modules",
+                value: "5",
+                detail: "inventory, pricebook, quotations, suppliers, settings",
             },
             Metric {
-                label: "Inventory health",
-                value: "92%",
-                detail: "ready for next supply run",
+                label: "Database mode",
+                value: "WAL",
+                detail: self.db_status,
             },
             Metric {
-                label: "Supplier coverage",
-                value: "41",
-                detail: "active vendors on file",
+                label: "Client shell",
+                value: "Components",
+                detail: "sleek reusable components and app chrome",
             },
             Metric {
-                label: "Launch actions",
-                value: if self.launches == 0 { "0" } else { "1+" },
-                detail: "tracked in local UI state",
+                label: "Instance model",
+                value: "Per worker",
+                detail: "each organization worker can run an isolated database",
             },
         ]
     }
@@ -113,18 +121,18 @@ impl AppState {
     pub fn activities(&self) -> [Activity; 3] {
         [
             Activity {
-                title: "Quotation workspace",
-                body: "Draft a responsive GPUI flow for line items, margin checks, and approvals.",
-                tone: ActivityTone::Info,
-            },
-            Activity {
-                title: "Inventory foundation",
-                body: "Model stock views as focused UI modules before reconnecting persistence.",
+                title: "Old app parity mapped",
+                body: "Domain structs and schema cover products, stock entries, projects, quotations, price book entries, suppliers, settings, and audit log.",
                 tone: ActivityTone::Good,
             },
             Activity {
-                title: "Database integration",
-                body: "Keep data adapters outside views so desktop, UI, and domain logic stay testable.",
+                title: "Non-blocking persistence",
+                body: "The UI will talk to a database worker through command channels so reads and writes never run on the render path.",
+                tone: ActivityTone::Info,
+            },
+            Activity {
+                title: "Next implementation slices",
+                body: "Move each module into its own store + view package, then replace preview cards with live query-backed tables and forms.",
                 tone: ActivityTone::Warning,
             },
         ]

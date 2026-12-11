@@ -6,4 +6,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+chrono.workspace = true
 gpui.workspace = true
+gpui-component.workspace = true
+vassl-tools-core.workspace = true
+vassl-tools-data.workspace = true
