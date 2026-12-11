@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  WiX v3 installer for VASSL Tools, built by `cargo wix` in the release workflow.
+
+  UpgradeCode is the old app's, so installing this MSI replaces an existing VASSL install in
+  place. Never change it. Component GUIDs are new because the program is now vassl-tools.exe.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+
+  <Product
+    Id="*"
+    Name="VASSL Tools"
+    Language="1033"
+    Version="!(bind.FileVersion.vassl_tools_exe)"
+    Manufacturer="Video Access Security Solutions Ltd."
+    UpgradeCode="2231DCB3-D2E7-44C9-B3E6-E38005647FD8">
+
+    <Package
+      InstallerVersion="405"
+      Compressed="yes"
+      InstallScope="perMachine"
+      Description="VASSL Tools"
+      Comments="Inventory, pricing, suppliers and quotations."
+      Manufacturer="Video Access Security Solutions Ltd."/>
+
+    <!-- Pre-releases share a Windows file version; allow reinstalling over the same one. -->
+    <MajorUpgrade
+      DowngradeErrorMessage="A newer version of VASSL Tools is already installed."
+      AllowSameVersionUpgrades="yes"/>
+
+    <MediaTemplate EmbedCab="yes"/>
+
+    <Icon Id="AppIcon" SourceFile="$(sys.SOURCEFILEDIR)..\assets\icons\vassl-tools.ico"/>
+    <Property Id="ARPPRODUCTICON" Value="AppIcon"/>
+
+    <UIRef Id="WixUI_InstallDir"/>
+    <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER"/>
+    <WixVariable Id="WixUILicenseRtf" Value="$(sys.SOURCEFILEDIR)License.rtf"/>
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="VASSL Tools"/>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="AppStartMenu" Name="VASSL Tools"/>
+      </Directory>
+      <Directory Id="DesktopFolder"/>
+    </Directory>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="AppExe" Guid="57AA9BD7-1312-41B7-8D2E-6C0651F99356" Win64="yes">
+        <File
+          Id="vassl_tools_exe"
+          Name="vassl-tools.exe"
+          Source="$(var.CargoTargetBinDir)\vassl-tools.exe"
+          KeyPath="yes"/>
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall"/>
+        <RegistryValue
+          Root="HKLM"
+          Key="SOFTWARE\VASSL Tools"
+          Name="InstallDir"
+          Type="string"
+          Value="[INSTALLFOLDER]"
+          KeyPath="no"/>
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="AppStartMenu">
+      <Component Id="StartMenuShortcut" Guid="4FF59316-7AEB-4D5A-9D6A-E8DD2B473922" Win64="yes">
+        <Shortcut
+          Id="StartMenuShortcut"
+          Name="VASSL Tools"
+          Target="[INSTALLFOLDER]vassl-tools.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="AppIcon"/>
+        <RemoveFolder Id="RemoveStartMenuFolder" Directory="AppStartMenu" On="uninstall"/>
+        <RegistryValue
+          Root="HKCU"
+          Key="SOFTWARE\VASSL Tools\Shortcuts"
+          Name="StartMenu"
+          Type="integer"
+          Value="1"
+          KeyPath="yes"/>
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="BF9A0C6D-56E6-461D-8E58-E89C40F856DA" Win64="yes">
+        <Shortcut
+          Id="DesktopShortcut"
+          Name="VASSL Tools"
+          Target="[INSTALLFOLDER]vassl-tools.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="AppIcon"/>
+        <RegistryValue
+          Root="HKCU"
+          Key="SOFTWARE\VASSL Tools\Shortcuts"
+          Name="Desktop"
+          Type="integer"
+          Value="1"
+          KeyPath="yes"/>
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="Complete" Title="VASSL Tools" Level="1">
+      <ComponentRef Id="AppExe"/>
+      <ComponentRef Id="StartMenuShortcut"/>
+      <ComponentRef Id="DesktopShortcut"/>
+    </Feature>
+
+  </Product>
+</Wix>

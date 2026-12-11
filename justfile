@@ -12,3 +12,8 @@ dev:
 
 test:
     cargo test --workspace
+
+# Release build wrapped as dist/VASSL Tools.app, plus the updater zip and a DMG.
+bundle:
+    cargo build --release -p vassl-tools-desktop
+    script/bundle-macos.sh
