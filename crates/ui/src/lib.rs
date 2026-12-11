@@ -1,9 +1,11 @@
 //! The VASSL Tools window: sign-in, then the workspace of the signed-in user.
 
+pub mod actions;
 mod app;
 mod collection;
 mod components;
 mod forms;
+mod search;
 mod session_view;
 mod theme;
 mod views;
@@ -14,7 +16,7 @@ pub use components::MetricCard;
 pub use theme::Theme;
 
 use anyhow::{anyhow, Result};
-use gpui::{div, prelude::*, px, Context, Entity, FontWeight, Subscription, Window};
+use gpui::{div, prelude::*, px, Context, Entity, FocusHandle, FontWeight, Subscription, Window};
 use gpui_component::{
     h_flex, input::InputState, notification::Notification, v_flex, Icon, IconName,
     Root as ComponentRoot, WindowExt as _,
@@ -25,10 +27,15 @@ use vassl_tools_data::{
     LegacyImport, OpenReport,
 };
 
+use actions::{
+    NewRecord, OpenSearch, ShowDashboard, ShowInventory, ShowPricebook, ShowProjects,
+    ShowQuotations, ShowSettings, ShowSuppliers,
+};
 use forms::{
     text_input, LineItemForm, PriceForm, ProductForm, ProjectForm, QuotationForm, SaveState,
     SettingsForm, StockForm, SupplierForm,
 };
+use search::GlobalSearch;
 use session_view::{auth_screen, validate, AuthForm, AuthMode, AuthRequest};
 use views::ViewCtx;
 use workspace::{DeleteTarget, Selection, Workspace};
@@ -59,6 +66,9 @@ pub struct RootView {
     line_item_form: LineItemForm,
     project_form: ProjectForm,
     settings_form: SettingsForm,
+    search: GlobalSearch,
+    /// Holds focus in the workspace so window-level actions reach this view.
+    focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -97,6 +107,8 @@ impl RootView {
             line_item_form,
             project_form: ProjectForm::new(window, cx),
             settings_form: SettingsForm::new(window, cx),
+            search: GlobalSearch::new(window, cx),
+            focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
 
@@ -263,6 +275,7 @@ impl RootView {
         if let Some(user) = &self.session {
             self.state.restrict_to(user);
         }
+        self.focus_handle.focus(window, cx);
         self.load_workspace(window, cx);
     }
 
@@ -277,6 +290,7 @@ impl RootView {
                     return;
                 }
                 this.session = None;
+                this.search.open = false;
                 this.data = Workspace::default();
                 this.selection = Selection::default();
                 this.close_all_forms();
@@ -313,8 +327,57 @@ impl RootView {
         }
     }
 
+    /// Whether a form or the search palette covers the workspace.
+    fn overlay_open(&self) -> bool {
+        self.search.open
+            || [
+                &self.supplier_form.state,
+                &self.product_form.state,
+                &self.stock_form.state,
+                &self.price_form.state,
+                &self.quotation_form.state,
+                &self.line_item_form.state,
+                &self.project_form.state,
+            ]
+            .iter()
+            .any(|form| form.open)
+    }
+
+    /// Runs the current page's main button from the New Record shortcut.
+    fn new_record(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let section = self.state.selected_section;
+        let allowed = self.auth_gate().is_none()
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|user| views::primary_action(section, user).is_some());
+        // Settings' main button saves rather than creates, so the shortcut leaves it alone.
+        if allowed && section != Section::Settings && !self.overlay_open() {
+            self.primary_action(section, window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Opens `section` from a shortcut or menu, if the signed-in user may see it.
+    fn show(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        let allowed = self.auth_gate().is_none()
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|user| section.is_visible_to(user));
+        if !allowed {
+            return;
+        }
+        self.state.select(section);
+        self.pending_delete = None;
+        if self.search.open {
+            self.close_search(window, cx);
+        }
+        cx.notify();
+    }
+
     /// The credential screen to show instead of the workspace, if any.
-    fn auth_gate(&self) -> Option<AuthMode> {
+    pub(crate) fn auth_gate(&self) -> Option<AuthMode> {
         match (&self.session, self.auth.mode) {
             (None, mode) => Some(mode),
             (Some(_), mode @ AuthMode::ChangePassword { .. }) => Some(mode),
@@ -396,8 +459,41 @@ impl Render for RootView {
         if self.project_form.state.open {
             overlays.push(self.project_form.render(theme, save, cx));
         }
+        if self.search.open {
+            overlays.push(self.render_search(theme, &user, cx));
+        }
 
         shell
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &OpenSearch, window, cx| {
+                this.open_search(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewRecord, window, cx| {
+                this.new_record(window, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &ShowDashboard, w, cx| this.show(Section::Home, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowInventory, w, cx| this.show(Section::Inventory, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowPricebook, w, cx| this.show(Section::Pricebook, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowQuotations, w, cx| {
+                    this.show(Section::Quotations, w, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowProjects, w, cx| this.show(Section::Projects, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowSuppliers, w, cx| this.show(Section::Suppliers, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowSettings, w, cx| this.show(Section::Settings, w, cx)),
+            )
             .child(
                 div()
                     .relative()

@@ -1,12 +1,18 @@
 use gpui::{
-    actions, prelude::*, px, size, App, Bounds, KeyBinding, Menu, MenuItem, QuitMode,
+    actions, prelude::*, px, size, App, Bounds, KeyBinding, Menu, MenuItem, OsAction, QuitMode,
     TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowOptions,
 };
-use gpui_component::Root;
+use gpui_component::{input, Root};
 use gpui_platform::application;
 use std::path::PathBuf;
 use vassl_tools_data::DbExecutor;
-use vassl_tools_ui::{RootView, Startup};
+use vassl_tools_ui::{
+    actions::{
+        self as app_actions, NewRecord, OpenSearch, ShowDashboard, ShowInventory, ShowPricebook,
+        ShowProjects, ShowQuotations, ShowSettings, ShowSuppliers,
+    },
+    RootView, Startup,
+};
 
 actions!(vassl_tools, [Quit]);
 
@@ -24,7 +30,8 @@ fn main() {
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("ctrl-q", Quit, None),
             ]);
-            cx.set_menus([Menu::new(APP_NAME).items([MenuItem::action("Quit VASSL Tools", Quit)])]);
+            cx.bind_keys(app_actions::key_bindings());
+            cx.set_menus(menus());
 
             // Open (and, on first run, import into) the database before the first frame so the
             // window can show sign-in, an import summary, or a clear error straight away.
@@ -32,6 +39,37 @@ fn main() {
             open_main_window(startup, cx);
             cx.activate(true);
         });
+}
+
+fn menus() -> Vec<Menu> {
+    vec![
+        Menu::new(APP_NAME).items([
+            MenuItem::action("Settings…", ShowSettings),
+            MenuItem::separator(),
+            MenuItem::action("Quit VASSL Tools", Quit),
+        ]),
+        Menu::new("File").items([
+            MenuItem::action("New Record", NewRecord),
+            MenuItem::action("Search…", OpenSearch),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", input::Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", input::Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", input::Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", input::Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", input::SelectAll, OsAction::SelectAll),
+        ]),
+        Menu::new("Go").items([
+            MenuItem::action("Dashboard", ShowDashboard),
+            MenuItem::action("Inventory", ShowInventory),
+            MenuItem::action("Quotations", ShowQuotations),
+            MenuItem::action("Pricebook", ShowPricebook),
+            MenuItem::action("Suppliers", ShowSuppliers),
+            MenuItem::action("Projects", ShowProjects),
+        ]),
+    ]
 }
 
 /// Opens the per-user database. `VASSL_DB_PATH` and `VASSL_LEGACY_DB_PATH` point the app at other
