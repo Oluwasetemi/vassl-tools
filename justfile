@@ -5,7 +5,7 @@ build:
     cargo build --release -p vassl-tools-desktop
 
 check:
-    cargo check -p vassl-tools-ui -p vassl-tools-desktop
+    cargo check --workspace --all-targets
 
 dev:
     cargo run -p vassl-tools-desktop

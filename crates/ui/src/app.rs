@@ -1,3 +1,5 @@
+use vassl_tools_core::{AuthUser, Permission};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Section {
     #[default]
@@ -32,13 +34,37 @@ impl Section {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Home => "A command center for vessel supply operations.",
+            Self::Home => "A command center for security systems supply operations.",
             Self::Inventory => "Track stock, reorder points, and movement history.",
             Self::Pricebook => "Maintain vendor pricing and landed-cost assumptions.",
             Self::Quotations => "Build fast, traceable customer quotations.",
             Self::Suppliers => "Keep supplier contacts, terms, and reliability notes nearby.",
             Self::Settings => "Configure workspace preferences and data sources.",
         }
+    }
+}
+
+impl Section {
+    /// The grant a user needs to open this section, if any.
+    pub fn required_permission(self) -> Option<Permission> {
+        match self {
+            Self::Inventory => Some(Permission::Inventory),
+            Self::Pricebook => Some(Permission::Pricebook),
+            Self::Quotations => Some(Permission::Quotations),
+            Self::Home | Self::Suppliers | Self::Settings => None,
+        }
+    }
+
+    pub fn is_visible_to(self, user: &AuthUser) -> bool {
+        self.required_permission()
+            .is_none_or(|permission| user.can(permission))
+    }
+
+    /// The sections `user` may open, in sidebar order.
+    pub fn visible_to(user: &AuthUser) -> impl Iterator<Item = Self> + '_ {
+        Self::ALL
+            .into_iter()
+            .filter(move |section| section.is_visible_to(user))
     }
 }
 
@@ -83,6 +109,13 @@ impl AppState {
 
     pub fn select(&mut self, section: Section) {
         self.selected_section = section;
+    }
+
+    /// Keeps the current section if `user` may see it, otherwise falls back to the dashboard.
+    pub fn restrict_to(&mut self, user: &AuthUser) {
+        if !self.selected_section.is_visible_to(user) {
+            self.selected_section = Section::Home;
+        }
     }
 
     pub fn record_launch(&mut self) {
@@ -148,11 +181,49 @@ impl Default for AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vassl_tools_core::{AccountStatus, Permissions};
 
     #[test]
     fn selecting_a_section_updates_state() {
         let mut state = AppState::new();
         state.select(Section::Suppliers);
         assert_eq!(state.selected_section, Section::Suppliers);
+    }
+
+    fn clerk(permissions: Permissions) -> AuthUser {
+        AuthUser {
+            id: 2,
+            username: "clerk".into(),
+            is_admin: false,
+            permissions,
+            must_change_password: false,
+            status: AccountStatus::Active,
+        }
+    }
+
+    #[test]
+    fn sections_follow_user_permissions() {
+        let user = clerk(Permissions {
+            quotations: true,
+            ..Permissions::default()
+        });
+        let visible: Vec<_> = Section::visible_to(&user).collect();
+        assert_eq!(
+            visible,
+            vec![
+                Section::Home,
+                Section::Quotations,
+                Section::Suppliers,
+                Section::Settings
+            ]
+        );
+    }
+
+    #[test]
+    fn hidden_section_falls_back_to_dashboard() {
+        let mut state = AppState::new();
+        state.select(Section::Inventory);
+        state.restrict_to(&clerk(Permissions::default()));
+        assert_eq!(state.selected_section, Section::Home);
     }
 }
