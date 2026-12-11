@@ -12,10 +12,12 @@ use gpui_component::{
     v_flex, Disableable as _, Icon, IconName, Sizable as _,
 };
 
+use vassl_tools_core::AccountStatus;
+
 use super::ViewCtx;
 use crate::{
     actions::SHORTCUTS,
-    forms::{error_tag, user_role},
+    forms::{error_tag, grants_summary, user_role},
     settings_pages::{visible_nav, Control, SettingsPage},
     theme::Theme,
     RootView,
@@ -28,17 +30,20 @@ fn page_icon(page: SettingsPage) -> IconName {
         SettingsPage::Quotations => IconName::FileText,
         SettingsPage::Shortcuts => IconName::SquareTerminal,
         SettingsPage::About => IconName::Info,
+        SettingsPage::Users => IconName::User,
     }
 }
 
 pub(super) fn render(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement {
     let form = v.settings_form;
     let query = form.search.read(cx).value().to_string();
-    let page = form.page;
+    let page = Some(form.page)
+        .filter(|page| page.is_visible_to(v.user))
+        .unwrap_or_default();
     h_flex()
         .size_full()
         .items_start()
-        .child(nav(v.theme, form, &query, cx))
+        .child(nav(v, &query, cx))
         .child(
             v_flex()
                 .flex_1()
@@ -64,14 +69,11 @@ pub(super) fn render(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement 
         .into_any_element()
 }
 
-fn nav(
-    theme: Theme,
-    form: &crate::forms::SettingsForm,
-    query: &str,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
+fn nav(v: &ViewCtx<'_>, query: &str, cx: &mut Context<RootView>) -> impl IntoElement {
+    let theme = v.theme;
+    let form = v.settings_form;
     let selected = form.page;
-    let groups = visible_nav(query);
+    let groups = visible_nav(query, v.user);
     v_flex()
         .w(px(260.))
         .flex_none()
@@ -231,40 +233,115 @@ fn page_body(
                         .border_color(theme.border)
                         .bg(theme.surface)
                         .overflow_hidden()
-                        .children(section.rows.into_iter().enumerate().map(|(index, row)| {
-                            h_flex()
-                                .gap_6()
-                                .items_center()
-                                .justify_between()
-                                .px(px(20.))
-                                .py(px(16.))
-                                .when(index > 0, |this| {
-                                    this.border_t_1().border_color(theme.border)
-                                })
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_1()
-                                        .child(
-                                            div()
-                                                .text_size(px(14.))
-                                                .text_color(theme.bright_white)
-                                                .child(row.title),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(13.))
-                                                .text_color(theme.muted_strong)
-                                                .child(row.description),
-                                        ),
-                                )
-                                .child(div().flex_none().child(control(v, row.control, cx)))
-                        })),
+                        .children(expand_rows(v, section.rows).into_iter().enumerate().map(
+                            |(index, row)| {
+                                h_flex()
+                                    .gap_6()
+                                    .items_center()
+                                    .justify_between()
+                                    .px(px(20.))
+                                    .py(px(16.))
+                                    .when(index > 0, |this| {
+                                        this.border_t_1().border_color(theme.border)
+                                    })
+                                    .child(
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap_1()
+                                            .child(
+                                                div()
+                                                    .text_size(px(14.))
+                                                    .text_color(theme.bright_white)
+                                                    .child(row.title.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(13.))
+                                                    .text_color(theme.muted_strong)
+                                                    .child(row.description.clone()),
+                                            ),
+                                    )
+                                    .child(div().flex_none().child(match row.action {
+                                        RowAction::Control(kind) => control(v, kind, cx),
+                                        RowAction::EditUser(id) => edit_user_button(id, cx),
+                                        RowAction::Nothing => div().into_any_element(),
+                                    }))
+                            },
+                        )),
                 )
                 .into_any_element()
         })
         .collect()
+}
+
+/// A row ready to draw: the static rows, with [`Control::Users`] expanded to one per account.
+struct ShownRow {
+    title: SharedString,
+    description: SharedString,
+    action: RowAction,
+}
+
+/// What a shown row puts on its right.
+enum RowAction {
+    Control(Control),
+    EditUser(i64),
+    Nothing,
+}
+
+fn expand_rows(v: &ViewCtx<'_>, rows: Vec<crate::settings_pages::Row>) -> Vec<ShownRow> {
+    let mut shown = Vec::new();
+    for row in rows {
+        if row.control != Control::Users {
+            shown.push(ShownRow {
+                title: row.title.into(),
+                description: row.description.into(),
+                action: RowAction::Control(row.control),
+            });
+            continue;
+        }
+        if let Some(error) = &v.data.users.error {
+            shown.push(ShownRow {
+                title: "Could not load accounts".into(),
+                description: error.clone().into(),
+                action: RowAction::Nothing,
+            });
+        }
+        shown.extend(v.data.users.items.iter().map(|user| {
+            let mut description = vec![user_role(user).to_owned(), grants_summary(user)];
+            if user.status != AccountStatus::Active {
+                description.push("Deactivated".into());
+            } else if user.must_change_password {
+                description.push("Must set a new password".into());
+            }
+            ShownRow {
+                title: if user.id == v.user.id {
+                    format!("{} (you)", user.username).into()
+                } else {
+                    user.username.clone().into()
+                },
+                description: description.join(" · ").into(),
+                // Administrator accounts are not edited here.
+                action: if user.is_admin {
+                    RowAction::Nothing
+                } else {
+                    RowAction::EditUser(user.id)
+                },
+            }
+        }));
+    }
+    shown
+}
+
+fn edit_user_button(id: i64, cx: &mut Context<RootView>) -> AnyElement {
+    Button::new(SharedString::from(format!("edit-user-{id}")))
+        .secondary()
+        .small()
+        .label("Edit")
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.open_user_edit_form(id, window, cx);
+        }))
+        .into_any_element()
 }
 
 fn value_text(theme: Theme, text: impl Into<SharedString>) -> AnyElement {
@@ -317,6 +394,15 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
                 Err(_) => value_text(theme, keys),
             }
         }
+        Control::AddUser => Button::new("settings-add-user")
+            .primary()
+            .small()
+            .icon(IconName::Plus)
+            .label("New user")
+            .on_click(cx.listener(|this, _, window, cx| this.open_user_form(window, cx)))
+            .into_any_element(),
+        // Expanded into account rows before drawing; see `expand_rows`.
+        Control::Users => div().into_any_element(),
         Control::Version => value_text(theme, env!("CARGO_PKG_VERSION")),
         Control::DataFile => value_text(
             theme,
