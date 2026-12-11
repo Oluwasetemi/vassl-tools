@@ -167,15 +167,15 @@ impl RootView {
             .collect()
     }
 
-    fn price_defaults(&self, cx: &App) -> PriceDefaults {
+    fn price_defaults(&self) -> PriceDefaults {
         PriceDefaults {
-            markup: self.settings_form.default_markup(cx),
-            currency: self.settings_form.default_currency(cx),
+            markup: self.settings_form.default_markup(),
+            currency: self.settings_form.default_currency(),
         }
     }
 
     pub(crate) fn open_price_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let defaults = self.price_defaults(cx);
+        let defaults = self.price_defaults();
         let products = self.product_choices();
         self.price_form.fill(None, defaults, products, window, cx);
         self.price_form.state.open_new();
@@ -195,7 +195,7 @@ impl RootView {
         else {
             return;
         };
-        let defaults = self.price_defaults(cx);
+        let defaults = self.price_defaults();
         let products = self.product_choices();
         self.price_form
             .fill(Some(&entry), defaults, products, window, cx);

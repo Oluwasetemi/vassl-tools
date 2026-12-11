@@ -1,26 +1,27 @@
-use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, FontWeight, Window};
-use gpui_component::{
-    form::{field, v_form},
-    input::{Input, InputState},
-    notification::Notification,
-    v_flex, WindowExt as _,
-};
+use gpui::{App, Context, Entity, Window};
+use gpui_component::{input::InputState, notification::Notification, WindowExt as _};
 use vassl_tools_core::AuthUser;
 use vassl_tools_data::{load_app_settings, save_app_settings, AppSettings};
 
-use super::{error_tag, input_with, set, text_input, value, FormState};
-use crate::{theme::Theme, views::detail_line, RootView};
+use super::{input_with, set, text_input, value, FormState};
+use crate::{settings_pages::SettingsPage, RootView};
 
-/// Workspace defaults, edited in place on the Settings page.
+/// The Settings screen: which page is open, its search, and the workspace defaults being edited.
+///
+/// Edits stay in the inputs until saved; the rest of the app reads the last saved values, so a
+/// half-typed rate never reaches a new quotation.
 pub(crate) struct SettingsForm {
     pub state: FormState,
-    currency: Entity<InputState>,
-    rate: Entity<InputState>,
-    margin: Entity<InputState>,
-    quote_prefix: Entity<InputState>,
-    tax_rate: Entity<InputState>,
-    notes_template: Entity<InputState>,
-    validity_days: Entity<InputState>,
+    pub page: SettingsPage,
+    pub search: Entity<InputState>,
+    saved: AppSettings,
+    pub currency: Entity<InputState>,
+    pub rate: Entity<InputState>,
+    pub margin: Entity<InputState>,
+    pub quote_prefix: Entity<InputState>,
+    pub tax_rate: Entity<InputState>,
+    pub notes_template: Entity<InputState>,
+    pub validity_days: Entity<InputState>,
 }
 
 /// Quotation defaults read from Settings, already parsed.
@@ -36,17 +37,27 @@ impl SettingsForm {
         let defaults = AppSettings::default();
         Self {
             state: FormState::default(),
-            currency: input_with(defaults.pricebook_currency, window, cx),
-            rate: input_with(defaults.pricebook_usd_to_jmd_rate, window, cx),
-            margin: input_with(defaults.pricebook_default_margin, window, cx),
-            quote_prefix: input_with(defaults.quotations_prefix, window, cx),
-            tax_rate: input_with(defaults.quotations_tax_rate, window, cx),
+            page: SettingsPage::default(),
+            search: text_input("Search settings", window, cx),
+            currency: input_with(defaults.pricebook_currency.clone(), window, cx),
+            rate: input_with(defaults.pricebook_usd_to_jmd_rate.clone(), window, cx),
+            margin: input_with(defaults.pricebook_default_margin.clone(), window, cx),
+            quote_prefix: input_with(defaults.quotations_prefix.clone(), window, cx),
+            tax_rate: input_with(defaults.quotations_tax_rate.clone(), window, cx),
             notes_template: text_input("Printed under every quotation", window, cx),
-            validity_days: input_with(defaults.quotations_validity_days, window, cx),
+            validity_days: input_with(defaults.quotations_validity_days.clone(), window, cx),
+            saved: defaults,
         }
     }
 
+    /// Shows `settings` as saved, replacing any unsaved edits.
     pub fn apply(&mut self, settings: AppSettings, window: &mut Window, cx: &mut App) {
+        self.fill(&settings, window, cx);
+        self.saved = settings;
+    }
+
+    fn fill(&self, settings: &AppSettings, window: &mut Window, cx: &mut App) {
+        let settings = settings.clone();
         set(&self.currency, settings.pricebook_currency, window, cx);
         set(&self.rate, settings.pricebook_usd_to_jmd_rate, window, cx);
         set(&self.margin, settings.pricebook_default_margin, window, cx);
@@ -66,36 +77,97 @@ impl SettingsForm {
         );
     }
 
-    pub fn default_markup(&self, cx: &App) -> String {
-        non_empty(value(&self.margin, cx), "30")
+    /// Puts the built-in defaults of `page` into its inputs. Nothing is saved until Save.
+    pub fn restore_defaults(&self, page: SettingsPage, window: &mut Window, cx: &mut App) {
+        let defaults = AppSettings::default();
+        let current = self.current(cx);
+        let restored = match page {
+            SettingsPage::PriceBook => AppSettings {
+                pricebook_currency: defaults.pricebook_currency,
+                pricebook_usd_to_jmd_rate: defaults.pricebook_usd_to_jmd_rate,
+                pricebook_default_margin: defaults.pricebook_default_margin,
+                ..current
+            },
+            SettingsPage::Quotations => AppSettings {
+                quotations_prefix: defaults.quotations_prefix,
+                quotations_tax_rate: defaults.quotations_tax_rate,
+                quotations_notes_template: defaults.quotations_notes_template,
+                quotations_validity_days: defaults.quotations_validity_days,
+                ..current
+            },
+            _ => return,
+        };
+        self.fill(&restored, window, cx);
     }
 
-    pub fn default_currency(&self, cx: &App) -> String {
-        non_empty(value(&self.currency, cx), "USD")
+    /// Whether the inputs differ from what is saved.
+    pub fn is_dirty(&self, cx: &App) -> bool {
+        self.current(cx) != self.saved
     }
 
-    pub fn notes_template(&self, cx: &App) -> String {
-        value(&self.notes_template, cx)
+    /// Whether the inputs of `page` differ from the built-in defaults.
+    pub fn differs_from_defaults(&self, page: SettingsPage, cx: &App) -> bool {
+        let current = self.current(cx);
+        let defaults = AppSettings::default();
+        match page {
+            SettingsPage::PriceBook => {
+                (
+                    &current.pricebook_currency,
+                    &current.pricebook_usd_to_jmd_rate,
+                    &current.pricebook_default_margin,
+                ) != (
+                    &defaults.pricebook_currency,
+                    &defaults.pricebook_usd_to_jmd_rate,
+                    &defaults.pricebook_default_margin,
+                )
+            }
+            SettingsPage::Quotations => {
+                (
+                    &current.quotations_prefix,
+                    &current.quotations_tax_rate,
+                    &current.quotations_notes_template,
+                    &current.quotations_validity_days,
+                ) != (
+                    &defaults.quotations_prefix,
+                    &defaults.quotations_tax_rate,
+                    &defaults.quotations_notes_template,
+                    &defaults.quotations_validity_days,
+                )
+            }
+            _ => false,
+        }
+    }
+
+    pub fn default_markup(&self) -> String {
+        non_empty(self.saved.pricebook_default_margin.clone(), "30")
+    }
+
+    pub fn default_currency(&self) -> String {
+        non_empty(self.saved.pricebook_currency.clone(), "USD")
+    }
+
+    pub fn notes_template(&self) -> String {
+        self.saved.quotations_notes_template.clone()
     }
 
     /// Saved quotation defaults; anything unreadable falls back to the built-in default.
-    pub fn quotation_defaults(&self, cx: &App) -> QuotationDefaults {
-        let parse = |input: &Entity<InputState>, fallback: f64| {
-            value(input, cx)
-                .parse::<f64>()
+    pub fn quotation_defaults(&self) -> QuotationDefaults {
+        let parse = |text: &str, fallback: f64| {
+            text.parse::<f64>()
                 .ok()
                 .filter(|v| v.is_finite() && *v >= 0.0)
                 .unwrap_or(fallback)
         };
         QuotationDefaults {
-            exchange_rate_jmd: parse(&self.rate, 157.5),
-            gct_percent: parse(&self.tax_rate, 15.0),
-            validity_days: value(&self.validity_days, cx).parse().unwrap_or(30),
+            exchange_rate_jmd: parse(&self.saved.pricebook_usd_to_jmd_rate, 157.5),
+            gct_percent: parse(&self.saved.quotations_tax_rate, 15.0),
+            validity_days: self.saved.quotations_validity_days.parse().unwrap_or(30),
         }
     }
 
-    fn read(&self, cx: &App) -> Result<AppSettings, String> {
-        let settings = AppSettings {
+    /// The inputs as typed, trimmed.
+    fn current(&self, cx: &App) -> AppSettings {
+        AppSettings {
             pricebook_currency: value(&self.currency, cx),
             pricebook_usd_to_jmd_rate: value(&self.rate, cx),
             pricebook_default_margin: value(&self.margin, cx),
@@ -103,7 +175,11 @@ impl SettingsForm {
             quotations_tax_rate: value(&self.tax_rate, cx),
             quotations_notes_template: value(&self.notes_template, cx),
             quotations_validity_days: value(&self.validity_days, cx),
-        };
+        }
+    }
+
+    fn read(&self, cx: &App) -> Result<AppSettings, String> {
+        let settings = self.current(cx);
         let positive = |text: &str| text.parse::<f64>().is_ok_and(|v| v > 0.0);
         let non_negative = |text: &str| text.parse::<f64>().is_ok_and(|v| v >= 0.0);
         if settings.pricebook_currency.is_empty() {
@@ -128,98 +204,6 @@ impl SettingsForm {
             return Err("Enter a quotation number prefix.".into());
         }
         Ok(settings)
-    }
-
-    pub fn render(&self, theme: Theme, user: &AuthUser) -> AnyElement {
-        let card = |title: &'static str| {
-            v_flex()
-                .gap_3()
-                .p(px(16.))
-                .rounded(px(14.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface)
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.bright_white)
-                        .child(title),
-                )
-        };
-        v_flex()
-            .gap_4()
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(2)
-                    .gap_4()
-                    .child(
-                        card("Account")
-                            .child(detail_line(theme, "Signed in as", &user.username))
-                            .child(detail_line(theme, "Role", role(user)))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(theme.muted_strong)
-                                    .child(
-                                        "Every change you make is recorded under this account \
-                                         in the audit log.",
-                                    ),
-                            ),
-                    )
-                    .child(
-                        card("Price book defaults").child(
-                            v_form()
-                                .child(
-                                    field()
-                                        .label("Currency")
-                                        .required(true)
-                                        .child(Input::new(&self.currency)),
-                                )
-                                .child(
-                                    field()
-                                        .label("USD to JMD rate")
-                                        .required(true)
-                                        .child(Input::new(&self.rate)),
-                                )
-                                .child(
-                                    field()
-                                        .label("Default markup percent")
-                                        .child(Input::new(&self.margin)),
-                                ),
-                        ),
-                    ),
-            )
-            .child(
-                card("Quotation defaults").child(
-                    v_form()
-                        .columns(2)
-                        .child(
-                            field()
-                                .label("Quotation number prefix")
-                                .child(Input::new(&self.quote_prefix)),
-                        )
-                        .child(
-                            field()
-                                .label("GCT percent")
-                                .child(Input::new(&self.tax_rate)),
-                        )
-                        .child(
-                            field()
-                                .label("Validity days")
-                                .child(Input::new(&self.validity_days)),
-                        )
-                        .child(
-                            field()
-                                .label("Notes template")
-                                .child(Input::new(&self.notes_template)),
-                        ),
-                ),
-            )
-            .when_some(self.state.error.clone(), |this, error| {
-                this.child(error_tag(error))
-            })
-            .into_any_element()
     }
 }
 

@@ -229,8 +229,8 @@ impl RootView {
             exchange_rate_jmd,
             gct_percent,
             validity_days,
-        } = self.settings_form.quotation_defaults(cx);
-        let notes = self.settings_form.notes_template(cx);
+        } = self.settings_form.quotation_defaults();
+        let notes = self.settings_form.notes_template();
         let fill = QuoteFill {
             projects: self.project_choices(),
             project_id: project_id.or(self.selection.project),
