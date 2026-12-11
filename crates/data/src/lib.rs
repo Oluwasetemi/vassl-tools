@@ -35,16 +35,18 @@ pub use price_book::{
     list_price_entries, list_price_entries_for_product, update_price_entry,
 };
 pub use products::{create_product, delete_product, get_product, list_products, update_product};
-pub use projects::{create_project, ensure_general_project, get_project, list_projects};
+pub use projects::{create_project, delete_project, get_project, list_projects, update_project};
 pub use quotations::{
-    add_quotation_item, create_quotation, delete_quotation, get_quotation, get_quotation_item,
-    list_quotation_items, list_quotations, next_quotation_reference, update_quotation,
+    add_quotation_item, create_quotation, delete_quotation, delete_quotation_item, get_quotation,
+    get_quotation_item, list_quotation_items, list_quotations, next_quotation_reference,
+    set_quotation_status, update_quotation, update_quotation_item,
 };
 pub use rusqlite::Connection;
 pub use session::{current_user, require, sign_out, AccessError};
 pub use settings::{load_app_settings, save_app_settings, AppSettings};
 pub use stock_entries::{
     create_stock_entry, current_stock_for_product, get_stock_entry, list_stock_entries_for_product,
+    stock_on_hand,
 };
 pub use suppliers::{
     create_supplier, delete_supplier, get_supplier, list_suppliers, update_supplier,
@@ -233,6 +235,42 @@ pub(crate) mod test_support {
         migrate(&conn).unwrap();
         create_first_admin(&conn, "admin", "secret123").unwrap();
         conn
+    }
+
+    /// Creates a product with the given SKU and no minimum stock.
+    pub fn product(conn: &Connection, sku: &str) -> vassl_tools_core::Product {
+        create_product(
+            conn,
+            vassl_tools_core::NewProduct {
+                sku: sku.into(),
+                name: format!("Product {sku}"),
+                category: None,
+                unit: "pcs".into(),
+                min_stock_level: 0.0,
+                description: None,
+                notes: None,
+                preferred_supplier_id: None,
+                model_number: None,
+                part_number: None,
+                duty_percent: 0.0,
+                end_of_life: false,
+                replacement: None,
+            },
+        )
+        .unwrap()
+    }
+
+    /// Creates an active project for `client`.
+    pub fn project(conn: &Connection, name: &str) -> vassl_tools_core::Project {
+        create_project(
+            conn,
+            vassl_tools_core::NewProject {
+                name: name.into(),
+                client_name: "Acme".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
     }
 }
 

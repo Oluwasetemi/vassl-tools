@@ -1,67 +1,127 @@
 use anyhow::Result;
 use rusqlite::{params, Connection};
 
-use crate::{session, write};
-use vassl_tools_core::{NewProject, Permission, Project, ProjectStatus};
+use crate::{audit::log_audit, session, write};
+use vassl_tools_core::{NewProject, Permission, Project, ProjectStatus, Quotation};
+
+const PROJECT_COLUMNS: &str = "id, name, client_name, client_address, client_attn, client_tel, \
+     description, status, created_at, date_started, date_completed, technicians, client_contact, \
+     vassl_contact, signedoff_date";
 
 pub fn list_projects(conn: &Connection) -> Result<Vec<Project>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, name, client_name, client_address, client_attn, client_tel, description, status, \
-         created_at, date_started, date_completed, technicians, client_contact, vassl_contact, signedoff_date \
-         FROM projects ORDER BY name COLLATE NOCASE",
-    )?;
-    {
-        let rows = stmt
-            .query_map([], project_from_row)?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
-    }
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {PROJECT_COLUMNS} FROM projects ORDER BY name COLLATE NOCASE"
+    ))?;
+    let rows = stmt
+        .query_map([], project_from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 pub fn create_project(conn: &Connection, project: NewProject) -> Result<Project> {
+    let project = project.normalized()?;
     write(conn, |conn| {
         session::require(conn, &[Permission::Quotations])?;
         let created_at = chrono::Utc::now().to_rfc3339();
         conn.execute(
-            "INSERT INTO projects (name, client_name, client_address, client_attn, client_tel, description, status, created_at, \
-             date_started, date_completed, technicians, client_contact, vassl_contact, signedoff_date) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-            params![project.name, project.client_name, project.client_address, project.client_attn, project.client_tel, project.description, created_at, project.date_started, project.date_completed, project.technicians, project.client_contact, project.vassl_contact, project.signedoff_date],
+            "INSERT INTO projects (name, client_name, client_address, client_attn, client_tel, \
+             description, status, created_at, date_started, date_completed, technicians, \
+             client_contact, vassl_contact, signedoff_date) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                project.name,
+                project.client_name,
+                project.client_address,
+                project.client_attn,
+                project.client_tel,
+                project.description,
+                project.status.slug(),
+                created_at,
+                project.date_started,
+                project.date_completed,
+                project.technicians,
+                project.client_contact,
+                project.vassl_contact,
+                project.signedoff_date,
+            ],
         )?;
-        get_project(conn, conn.last_insert_rowid())
+        let created = get_project(conn, conn.last_insert_rowid())?;
+        log_audit(
+            conn,
+            "projects",
+            created.id,
+            "create",
+            None::<&Project>,
+            Some(&created),
+        )?;
+        Ok(created)
     })
 }
 
-pub fn ensure_general_project(conn: &Connection) -> Result<Project> {
-    if let Ok(project) = conn.query_row(
-        "SELECT id, name, client_name, client_address, client_attn, client_tel, description, status, created_at, date_started, date_completed, technicians, client_contact, vassl_contact, signedoff_date FROM projects ORDER BY id LIMIT 1",
-        [],
-        project_from_row,
-    ) {
-        return Ok(project);
-    }
-    create_project(
-        conn,
-        NewProject {
-            name: "General quotation".into(),
-            client_name: "General client".into(),
-            client_address: None,
-            client_attn: None,
-            client_tel: None,
-            description: Some("Auto-created default project for quotations".into()),
-            date_started: None,
-            date_completed: None,
-            technicians: None,
-            client_contact: None,
-            vassl_contact: None,
-            signedoff_date: None,
-        },
-    )
+pub fn update_project(conn: &Connection, id: i64, project: NewProject) -> Result<Project> {
+    let project = project.normalized()?;
+    write(conn, |conn| {
+        session::require(conn, &[Permission::Quotations])?;
+        let old = get_project(conn, id)?;
+        conn.execute(
+            "UPDATE projects SET name = ?1, client_name = ?2, client_address = ?3, \
+             client_attn = ?4, client_tel = ?5, description = ?6, status = ?7, date_started = ?8, \
+             date_completed = ?9, technicians = ?10, client_contact = ?11, vassl_contact = ?12, \
+             signedoff_date = ?13 WHERE id = ?14",
+            params![
+                project.name,
+                project.client_name,
+                project.client_address,
+                project.client_attn,
+                project.client_tel,
+                project.description,
+                project.status.slug(),
+                project.date_started,
+                project.date_completed,
+                project.technicians,
+                project.client_contact,
+                project.vassl_contact,
+                project.signedoff_date,
+                id,
+            ],
+        )?;
+        let updated = get_project(conn, id)?;
+        log_audit(conn, "projects", id, "update", Some(&old), Some(&updated))?;
+        Ok(updated)
+    })
+}
+
+/// Deletes a project with its quotations, as the old app did. Stock already taken for the
+/// project stays taken; those movements are kept and only lose the link to the project.
+pub fn delete_project(conn: &Connection, id: i64) -> Result<()> {
+    write(conn, |conn| {
+        session::require(conn, &[Permission::Quotations, Permission::Delete])?;
+        let old = get_project(conn, id)?;
+        let quotations = crate::quotations::list_quotations_for_project(conn, id)?;
+        for quotation in &quotations {
+            log_audit(
+                conn,
+                "quotations",
+                quotation.id,
+                "delete",
+                Some(quotation),
+                None::<&Quotation>,
+            )?;
+        }
+        conn.execute(
+            "UPDATE stock_entries SET project_id = NULL WHERE project_id = ?1",
+            [id],
+        )?;
+        conn.execute("DELETE FROM quotations WHERE project_id = ?1", [id])?;
+        conn.execute("DELETE FROM projects WHERE id = ?1", [id])?;
+        log_audit(conn, "projects", id, "delete", Some(&old), None::<&Project>)?;
+        Ok(())
+    })
 }
 
 pub fn get_project(conn: &Connection, id: i64) -> Result<Project> {
     Ok(conn.query_row(
-        "SELECT id, name, client_name, client_address, client_attn, client_tel, description, status, created_at, date_started, date_completed, technicians, client_contact, vassl_contact, signedoff_date FROM projects WHERE id = ?1",
+        &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE id = ?1"),
         [id],
         project_from_row,
     )?)
@@ -77,11 +137,7 @@ fn project_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         client_attn: row.get(4)?,
         client_tel: row.get(5)?,
         description: row.get(6)?,
-        status: match status.as_str() {
-            "completed" => ProjectStatus::Completed,
-            "archived" => ProjectStatus::Archived,
-            _ => ProjectStatus::Active,
-        },
+        status: ProjectStatus::from_slug(&status).unwrap_or_default(),
         created_at: row.get(8)?,
         date_started: row.get(9)?,
         date_completed: row.get(10)?,
@@ -90,4 +146,48 @@ fn project_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         vassl_contact: row.get(13)?,
         signedoff_date: row.get(14)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{project, signed_in_conn};
+
+    #[test]
+    fn create_update_and_list_projects() {
+        let conn = signed_in_conn();
+        let created = project(&conn, "Warehouse alarm");
+        assert_eq!(created.status, ProjectStatus::Active);
+
+        let updated = update_project(
+            &conn,
+            created.id,
+            NewProject {
+                name: "Warehouse alarm".into(),
+                client_name: "Acme Ltd".into(),
+                status: ProjectStatus::Completed,
+                technicians: Some("Dee, Sam".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(updated.status, ProjectStatus::Completed);
+        assert_eq!(updated.client_name, "Acme Ltd");
+        assert_eq!(list_projects(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn blank_name_is_refused() {
+        let conn = signed_in_conn();
+        let err = create_project(
+            &conn,
+            NewProject {
+                name: "  ".into(),
+                client_name: "Acme".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.to_string(), "Enter a project name.");
+    }
 }

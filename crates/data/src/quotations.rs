@@ -4,20 +4,38 @@ use vassl_tools_core::{
     NewQuotation, NewQuotationItem, Permission, Quotation, QuotationItem, QuotationStatus,
 };
 
-use crate::{audit::log_audit, session, unique_violation, write};
+use crate::{
+    audit::log_audit, session, stock_entries::record_project_movement, unique_violation, write,
+};
+
+const QUOTATION_COLUMNS: &str = "id, project_id, reference_number, status, notes, \
+     quotation_date, exchange_rate_jmd, discount_percent, gct_percent, validity_days, created_by, \
+     created_at, updated_at";
+
+const ITEM_COLUMNS: &str = "id, quotation_id, product_id, description, quantity, unit, \
+     unit_price_usd, discount_percent, total_usd";
 
 pub fn list_quotations(conn: &Connection) -> Result<Vec<Quotation>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, project_id, reference_number, status, notes, quotation_date, exchange_rate_jmd, \
-         discount_percent, gct_percent, validity_days, created_by, created_at, updated_at \
-         FROM quotations ORDER BY updated_at DESC, id DESC",
-    )?;
-    {
-        let rows = stmt
-            .query_map([], quotation_from_row)?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
-    }
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {QUOTATION_COLUMNS} FROM quotations ORDER BY updated_at DESC, id DESC"
+    ))?;
+    let rows = stmt
+        .query_map([], quotation_from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+pub(crate) fn list_quotations_for_project(
+    conn: &Connection,
+    project_id: i64,
+) -> Result<Vec<Quotation>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {QUOTATION_COLUMNS} FROM quotations WHERE project_id = ?1 ORDER BY id"
+    ))?;
+    let rows = stmt
+        .query_map([project_id], quotation_from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 pub fn create_quotation(conn: &Connection, quote: NewQuotation) -> Result<Quotation> {
@@ -31,7 +49,7 @@ pub fn create_quotation(conn: &Connection, quote: NewQuotation) -> Result<Quotat
             params![
                 quote.project_id,
                 quote.reference_number,
-                status_to_str(&quote.status),
+                quote.status.slug(),
                 quote.notes,
                 quote.quotation_date,
                 quote.exchange_rate_jmd,
@@ -73,7 +91,7 @@ pub fn update_quotation(conn: &Connection, id: i64, quote: NewQuotation) -> Resu
             params![
                 quote.project_id,
                 quote.reference_number,
-                status_to_str(&quote.status),
+                quote.status.slug(),
                 quote.notes,
                 quote.quotation_date,
                 quote.exchange_rate_jmd,
@@ -90,6 +108,7 @@ pub fn update_quotation(conn: &Connection, id: i64, quote: NewQuotation) -> Resu
         )))?;
         let updated = get_quotation(conn, id)?;
         log_audit(conn, "quotations", id, "update", Some(&old), Some(&updated))?;
+        sync_stock_on_status_change(conn, &old, &updated)?;
         Ok(updated)
     })
 }
@@ -98,6 +117,9 @@ pub fn delete_quotation(conn: &Connection, id: i64) -> Result<()> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Quotations, Permission::Delete])?;
         let old = get_quotation(conn, id)?;
+        if old.status.holds_stock() {
+            move_items_stock(conn, &old, StockMove::Return, "deleted")?;
+        }
         conn.execute("DELETE FROM quotations WHERE id = ?1", [id])?;
         log_audit(
             conn,
@@ -113,8 +135,7 @@ pub fn delete_quotation(conn: &Connection, id: i64) -> Result<()> {
 
 pub fn get_quotation(conn: &Connection, id: i64) -> Result<Quotation> {
     Ok(conn.query_row(
-        "SELECT id, project_id, reference_number, status, notes, quotation_date, exchange_rate_jmd, \
-         discount_percent, gct_percent, validity_days, created_by, created_at, updated_at FROM quotations WHERE id = ?1",
+        &format!("SELECT {QUOTATION_COLUMNS} FROM quotations WHERE id = ?1"),
         [id],
         quotation_from_row,
     )?)
@@ -153,54 +174,222 @@ fn reference_sequence(prefix: &str, reference: &str) -> Option<u32> {
     suffix.parse().ok()
 }
 
+/// Changes only the status, taking stock out on acceptance and putting it back when an accepted
+/// quotation is reopened or rejected.
+pub fn set_quotation_status(
+    conn: &Connection,
+    id: i64,
+    status: QuotationStatus,
+) -> Result<Quotation> {
+    write(conn, |conn| {
+        let old = get_quotation(conn, id)?;
+        update_quotation(
+            conn,
+            id,
+            NewQuotation {
+                project_id: old.project_id,
+                reference_number: old.reference_number.clone(),
+                status,
+                notes: old.notes.clone(),
+                quotation_date: old.quotation_date.clone(),
+                exchange_rate_jmd: old.exchange_rate_jmd,
+                discount_percent: old.discount_percent,
+                gct_percent: old.gct_percent,
+                validity_days: old.validity_days,
+            },
+        )
+    })
+}
+
+#[derive(Clone, Copy)]
+enum StockMove {
+    Take,
+    Return,
+}
+
+impl StockMove {
+    fn signed(self, quantity: f64) -> f64 {
+        match self {
+            Self::Take => -quantity,
+            Self::Return => quantity,
+        }
+    }
+}
+
+fn sync_stock_on_status_change(conn: &Connection, old: &Quotation, new: &Quotation) -> Result<()> {
+    match (old.status.holds_stock(), new.status.holds_stock()) {
+        (false, true) => move_items_stock(conn, new, StockMove::Take, "accepted"),
+        (true, false) => move_items_stock(conn, new, StockMove::Return, "reopened"),
+        _ => Ok(()),
+    }
+}
+
+fn move_items_stock(
+    conn: &Connection,
+    quotation: &Quotation,
+    direction: StockMove,
+    reason: &str,
+) -> Result<()> {
+    for item in list_quotation_items(conn, quotation.id)? {
+        move_item_stock(conn, quotation, &item, direction, reason)?;
+    }
+    Ok(())
+}
+
+fn move_item_stock(
+    conn: &Connection,
+    quotation: &Quotation,
+    item: &QuotationItem,
+    direction: StockMove,
+    reason: &str,
+) -> Result<()> {
+    let Some(product_id) = item.product_id else {
+        return Ok(());
+    };
+    record_project_movement(
+        conn,
+        product_id,
+        direction.signed(item.quantity),
+        quotation.project_id,
+        format!("Quotation {} {reason}", quotation.reference_number),
+    )?;
+    Ok(())
+}
+
+/// Bumps `updated_at` so the quotation moves to the top of the list after an item change.
+fn touch(conn: &Connection, quotation_id: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE quotations SET updated_at = ?1 WHERE id = ?2",
+        params![chrono::Utc::now().to_rfc3339(), quotation_id],
+    )?;
+    Ok(())
+}
+
 pub fn add_quotation_item(conn: &Connection, item: NewQuotationItem) -> Result<QuotationItem> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Quotations])?;
+        let quotation = get_quotation(conn, item.quotation_id)?;
         conn.execute(
-            "INSERT INTO quotation_items (quotation_id, product_id, description, quantity, unit, unit_price_usd, discount_percent, total_usd) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![item.quotation_id, item.product_id, item.description, item.quantity, item.unit, item.unit_price_usd, item.discount_percent, item.total_usd],
+            &format!(
+                "INSERT INTO quotation_items ({}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                ITEM_COLUMNS.trim_start_matches("id, ")
+            ),
+            params![
+                item.quotation_id,
+                item.product_id,
+                item.description,
+                item.quantity,
+                item.unit,
+                item.unit_price_usd,
+                item.discount_percent,
+                item.total_usd(),
+            ],
         )?;
-        let item = get_quotation_item(conn, conn.last_insert_rowid())?;
+        let created = get_quotation_item(conn, conn.last_insert_rowid())?;
         log_audit(
             conn,
             "quotation_items",
-            item.id,
+            created.id,
             "create",
             None::<&QuotationItem>,
-            Some(&item),
+            Some(&created),
         )?;
-        Ok(item)
+        if quotation.status.holds_stock() {
+            move_item_stock(conn, &quotation, &created, StockMove::Take, "item added")?;
+        }
+        touch(conn, quotation.id)?;
+        Ok(created)
+    })
+}
+
+pub fn update_quotation_item(
+    conn: &Connection,
+    id: i64,
+    item: NewQuotationItem,
+) -> Result<QuotationItem> {
+    write(conn, |conn| {
+        session::require(conn, &[Permission::Quotations])?;
+        let old = get_quotation_item(conn, id)?;
+        let quotation = get_quotation(conn, old.quotation_id)?;
+        conn.execute(
+            "UPDATE quotation_items SET product_id = ?1, description = ?2, quantity = ?3, \
+             unit = ?4, unit_price_usd = ?5, discount_percent = ?6, total_usd = ?7 WHERE id = ?8",
+            params![
+                item.product_id,
+                item.description,
+                item.quantity,
+                item.unit,
+                item.unit_price_usd,
+                item.discount_percent,
+                item.total_usd(),
+                id,
+            ],
+        )?;
+        let updated = get_quotation_item(conn, id)?;
+        log_audit(
+            conn,
+            "quotation_items",
+            id,
+            "update",
+            Some(&old),
+            Some(&updated),
+        )?;
+        if quotation.status.holds_stock() {
+            move_item_stock(conn, &quotation, &old, StockMove::Return, "item changed")?;
+            move_item_stock(conn, &quotation, &updated, StockMove::Take, "item changed")?;
+        }
+        touch(conn, quotation.id)?;
+        Ok(updated)
+    })
+}
+
+pub fn delete_quotation_item(conn: &Connection, id: i64) -> Result<()> {
+    write(conn, |conn| {
+        session::require(conn, &[Permission::Quotations])?;
+        let old = get_quotation_item(conn, id)?;
+        let quotation = get_quotation(conn, old.quotation_id)?;
+        conn.execute("DELETE FROM quotation_items WHERE id = ?1", [id])?;
+        log_audit(
+            conn,
+            "quotation_items",
+            id,
+            "delete",
+            Some(&old),
+            None::<&QuotationItem>,
+        )?;
+        if quotation.status.holds_stock() {
+            move_item_stock(conn, &quotation, &old, StockMove::Return, "item removed")?;
+        }
+        touch(conn, quotation.id)?;
+        Ok(())
     })
 }
 
 pub fn list_quotation_items(conn: &Connection, quotation_id: i64) -> Result<Vec<QuotationItem>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, quotation_id, product_id, description, quantity, unit, unit_price_usd, discount_percent, total_usd \
-         FROM quotation_items WHERE quotation_id = ?1 ORDER BY id",
-    )?;
-    {
-        let rows = stmt
-            .query_map([quotation_id], quotation_item_from_row)?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
-    }
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {ITEM_COLUMNS} FROM quotation_items WHERE quotation_id = ?1 ORDER BY id"
+    ))?;
+    let rows = stmt
+        .query_map([quotation_id], quotation_item_from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 pub fn get_quotation_item(conn: &Connection, id: i64) -> Result<QuotationItem> {
     Ok(conn.query_row(
-        "SELECT id, quotation_id, product_id, description, quantity, unit, unit_price_usd, discount_percent, total_usd FROM quotation_items WHERE id = ?1",
+        &format!("SELECT {ITEM_COLUMNS} FROM quotation_items WHERE id = ?1"),
         [id],
         quotation_item_from_row,
     )?)
 }
 
 fn quotation_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Quotation> {
+    let status: String = row.get(3)?;
     Ok(Quotation {
         id: row.get(0)?,
         project_id: row.get(1)?,
         reference_number: row.get(2)?,
-        status: status_from_str(&row.get::<_, String>(3)?),
+        status: QuotationStatus::from_slug(&status).unwrap_or(QuotationStatus::Draft),
         notes: row.get(4)?,
         quotation_date: row.get(5)?,
         exchange_rate_jmd: row.get(6)?,
@@ -227,39 +416,23 @@ fn quotation_item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Quotatio
     })
 }
 
-fn status_to_str(status: &QuotationStatus) -> &'static str {
-    match status {
-        QuotationStatus::Draft => "draft",
-        QuotationStatus::Sent => "sent",
-        QuotationStatus::Accepted => "accepted",
-        QuotationStatus::Rejected => "rejected",
-    }
-}
-
-fn status_from_str(status: &str) -> QuotationStatus {
-    match status {
-        "sent" => QuotationStatus::Sent,
-        "accepted" => QuotationStatus::Accepted,
-        "rejected" => QuotationStatus::Rejected,
-        _ => QuotationStatus::Draft,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{create_first_admin, ensure_general_project, migrate, set_setting};
-
-    fn signed_in() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        migrate(&conn).unwrap();
-        create_first_admin(&conn, "admin", "secret123").unwrap();
-        conn
-    }
+    use crate::{
+        current_stock_for_product, delete_project, get_project, list_projects, set_setting,
+        stock_entries::create_stock_entry,
+        test_support::{product, project, signed_in_conn as signed_in},
+    };
+    use vassl_tools_core::{AcquisitionType, NewStockEntry};
 
     fn quote(conn: &Connection, reference: String) -> NewQuotation {
+        let project_id = match list_projects(conn).unwrap().first() {
+            Some(existing) => existing.id,
+            None => project(conn, "General").id,
+        };
         NewQuotation {
-            project_id: ensure_general_project(conn).unwrap().id,
+            project_id,
             reference_number: reference,
             status: QuotationStatus::Draft,
             notes: None,
@@ -315,5 +488,118 @@ mod tests {
         assert_eq!(reference_sequence("V-2026-", "V-2026-0012"), Some(12));
         assert_eq!(reference_sequence("V-2026-", "V-2026-12a"), None);
         assert_eq!(reference_sequence("V-2026-", "V-2026-"), None);
+    }
+
+    fn line(quotation_id: i64, product_id: Option<i64>, quantity: f64) -> NewQuotationItem {
+        NewQuotationItem {
+            quotation_id,
+            product_id,
+            description: "Dome camera".into(),
+            quantity,
+            unit: Some("pcs".into()),
+            unit_price_usd: 50.0,
+            discount_percent: 10.0,
+        }
+    }
+
+    fn restock(conn: &Connection, product_id: i64, quantity: f64) {
+        create_stock_entry(
+            conn,
+            NewStockEntry {
+                product_id,
+                quantity,
+                unit_cost_usd: 20.0,
+                supplier: None,
+                acquired_at: "2026-01-01T00:00:00Z".into(),
+                acquisition_type: AcquisitionType::Restock,
+                project_id: None,
+                invoice_ref: None,
+                notes: None,
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn items_are_added_edited_and_removed_with_server_side_totals() {
+        let conn = signed_in();
+        let q = create_quotation(&conn, quote(&conn, "R-1".into())).unwrap();
+        let item = add_quotation_item(&conn, line(q.id, None, 2.0)).unwrap();
+        assert_eq!(item.total_usd, 90.0);
+
+        let mut edit = line(q.id, None, 4.0);
+        edit.discount_percent = 0.0;
+        let edited = update_quotation_item(&conn, item.id, edit).unwrap();
+        assert_eq!(edited.total_usd, 200.0);
+
+        delete_quotation_item(&conn, item.id).unwrap();
+        assert!(list_quotation_items(&conn, q.id).unwrap().is_empty());
+        let audited: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE table_name = 'quotation_items'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(audited, 3);
+    }
+
+    #[test]
+    fn accepting_takes_stock_and_reopening_returns_it() {
+        let conn = signed_in();
+        let camera = product(&conn, "CAM-1").id;
+        restock(&conn, camera, 10.0);
+        let q = create_quotation(&conn, quote(&conn, "R-1".into())).unwrap();
+        let item = add_quotation_item(&conn, line(q.id, Some(camera), 3.0)).unwrap();
+        add_quotation_item(&conn, line(q.id, None, 1.0)).unwrap();
+        assert_eq!(current_stock_for_product(&conn, camera).unwrap(), 10.0);
+
+        set_quotation_status(&conn, q.id, QuotationStatus::Accepted).unwrap();
+        assert_eq!(current_stock_for_product(&conn, camera).unwrap(), 7.0);
+        // Saving again while accepted must not take stock twice.
+        set_quotation_status(&conn, q.id, QuotationStatus::Accepted).unwrap();
+        assert_eq!(current_stock_for_product(&conn, camera).unwrap(), 7.0);
+
+        update_quotation_item(&conn, item.id, line(q.id, Some(camera), 5.0)).unwrap();
+        assert_eq!(current_stock_for_product(&conn, camera).unwrap(), 5.0);
+        add_quotation_item(&conn, line(q.id, Some(camera), 1.0)).unwrap();
+        assert_eq!(current_stock_for_product(&conn, camera).unwrap(), 4.0);
+        delete_quotation_item(&conn, item.id).unwrap();
+        assert_eq!(current_stock_for_product(&conn, camera).unwrap(), 9.0);
+
+        set_quotation_status(&conn, q.id, QuotationStatus::Sent).unwrap();
+        assert_eq!(current_stock_for_product(&conn, camera).unwrap(), 10.0);
+    }
+
+    #[test]
+    fn deleting_an_accepted_quotation_returns_its_stock() {
+        let conn = signed_in();
+        let camera = product(&conn, "CAM-1").id;
+        restock(&conn, camera, 4.0);
+        let q = create_quotation(&conn, quote(&conn, "R-1".into())).unwrap();
+        add_quotation_item(&conn, line(q.id, Some(camera), 4.0)).unwrap();
+        set_quotation_status(&conn, q.id, QuotationStatus::Accepted).unwrap();
+        assert_eq!(current_stock_for_product(&conn, camera).unwrap(), 0.0);
+
+        delete_quotation(&conn, q.id).unwrap();
+        assert_eq!(current_stock_for_product(&conn, camera).unwrap(), 4.0);
+    }
+
+    #[test]
+    fn deleting_a_project_removes_its_quotations_and_keeps_stock_history() {
+        let conn = signed_in();
+        let camera = product(&conn, "CAM-1").id;
+        restock(&conn, camera, 4.0);
+        let site = project(&conn, "Site");
+        let mut new = quote(&conn, "R-1".into());
+        new.project_id = site.id;
+        let q = create_quotation(&conn, new).unwrap();
+        add_quotation_item(&conn, line(q.id, Some(camera), 1.0)).unwrap();
+        set_quotation_status(&conn, q.id, QuotationStatus::Accepted).unwrap();
+
+        delete_project(&conn, site.id).unwrap();
+        assert!(get_project(&conn, site.id).is_err());
+        assert!(get_quotation(&conn, q.id).is_err());
+        assert_eq!(current_stock_for_product(&conn, camera).unwrap(), 3.0);
     }
 }
