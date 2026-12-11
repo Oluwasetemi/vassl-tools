@@ -1,13 +1,15 @@
 # VASSL Tools
 
-A fresh GPUI desktop starter for rebuilding VASSL Tools with a clean Rust workspace, reusable UI components, and a focused desktop bootstrap.
+A gpui-component rebuild of VASSL Tools with clean domain/data boundaries, non-blocking SQLite persistence, reusable UI components, and a focused desktop bootstrap.
 
 ## Workspace
 
 ```text
 crates/
   desktop/  # native GPUI startup, menus, keybindings, and window configuration
-  ui/       # root view, app state, theme tokens, and reusable components
+  ui/       # gpui-component root view, app state, theme tokens, and reusable components
+  core/     # pure VASSL domain models and business validation
+  data/     # SQLite migrations, WAL setup, and background DB executor
 ```
 
 ## Commands
@@ -28,7 +30,9 @@ cargo run -p vassl-tools-desktop
 ## Architecture
 
 - `crates/desktop` is intentionally small and owns process/window lifecycle only.
-- `crates/ui` owns rendering, local UI state, design tokens, and composable controls.
-- Future domain/data crates should sit beside these crates and expose typed services to the UI rather than embedding persistence inside views.
+- `crates/ui` owns gpui-component rendering, local UI state, design tokens, and composable controls.
+- `crates/core` mirrors the old app's business entities for inventory, suppliers, pricebook, projects, quotations, and audit log.
+- `crates/data` owns SQLite schema/migrations and a background worker so reads/writes do not block the UI render path.
+- See `docs/architecture.md` for the scale-out plan and module parity map.
 
 Quit with **⌘Q** on macOS or **Ctrl+Q** elsewhere.
