@@ -22,29 +22,44 @@ pub(super) fn toolbar(
     cx: &mut Context<RootView>,
 ) -> Option<AnyElement> {
     match section {
-        Section::Inventory if v.selection.product.is_some() => Some(
+        Section::Inventory => Some(
             h_flex()
                 .gap_2()
-                .child(
-                    Button::new("receive-stock")
-                        .secondary()
-                        .small()
-                        .label("Receive stock")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_stock_form(StockDirection::Receive, window, cx);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("withdraw-stock")
-                        .ghost()
-                        .small()
-                        .label("Withdraw")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_stock_form(StockDirection::Withdraw, window, cx);
-                            cx.notify();
-                        })),
-                )
+                .when(crate::data_tools::can_import(v.user), |this| {
+                    this.child(
+                        Button::new("import-spreadsheet")
+                            .ghost()
+                            .small()
+                            .icon(IconName::FileText)
+                            .label("Import spreadsheet")
+                            .loading(v.importing)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.import_spreadsheet(window, cx);
+                            })),
+                    )
+                })
+                .when(v.selection.product.is_some(), |this| {
+                    this.child(
+                        Button::new("receive-stock")
+                            .secondary()
+                            .small()
+                            .label("Receive stock")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_stock_form(StockDirection::Receive, window, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("withdraw-stock")
+                            .ghost()
+                            .small()
+                            .label("Withdraw")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_stock_form(StockDirection::Withdraw, window, cx);
+                                cx.notify();
+                            })),
+                    )
+                })
                 .into_any_element(),
         ),
         Section::Suppliers => Some(

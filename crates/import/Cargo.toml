@@ -1,0 +1,15 @@
+[package]
+name = "vassl-tools-import"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+calamine.workspace = true
+vassl-tools-core.workspace = true
+
+[dev-dependencies]
+rust_xlsxwriter = { version = "0.105", default-features = false }
+tempfile = "3"

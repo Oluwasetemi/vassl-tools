@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/core",
     "crates/data",
+    "crates/import",
     "crates/ui",
     "crates/desktop",
 ]
@@ -24,6 +25,7 @@ gpui-component = "0.6"
 gpui-kit-assets = "0.6"
 anyhow = "1"
 argon2 = "0.5"
+calamine = { version = "0.40", default-features = false }
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "5"
 futures-channel = "0.3"
@@ -36,4 +38,5 @@ thiserror = "2"
 
 vassl-tools-core = { path = "crates/core" }
 vassl-tools-data = { path = "crates/data" }
+vassl-tools-import = { path = "crates/import" }
 vassl-tools-ui = { path = "crates/ui" }

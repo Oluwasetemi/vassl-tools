@@ -19,7 +19,7 @@ pub struct Product {
     pub replacement: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NewProduct {
     pub sku: String,
     pub name: String,
@@ -34,6 +34,27 @@ pub struct NewProduct {
     pub duty_percent: f64,
     pub end_of_life: bool,
     pub replacement: Option<String>,
+}
+
+impl From<&Product> for NewProduct {
+    /// The editable fields of `product`, as a form would submit them unchanged.
+    fn from(product: &Product) -> Self {
+        Self {
+            sku: product.sku.clone(),
+            name: product.name.clone(),
+            category: product.category.clone(),
+            unit: product.unit.clone(),
+            min_stock_level: product.min_stock_level,
+            description: product.description.clone(),
+            notes: product.notes.clone(),
+            preferred_supplier_id: product.preferred_supplier_id,
+            model_number: product.model_number.clone(),
+            part_number: product.part_number.clone(),
+            duty_percent: product.duty_percent,
+            end_of_life: product.end_of_life,
+            replacement: product.replacement.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

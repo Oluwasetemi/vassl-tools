@@ -31,6 +31,7 @@ fn page_icon(page: SettingsPage) -> IconName {
         SettingsPage::Shortcuts => IconName::SquareTerminal,
         SettingsPage::About => IconName::Info,
         SettingsPage::Users => IconName::User,
+        SettingsPage::Data => IconName::HardDrive,
     }
 }
 
@@ -409,5 +410,32 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
             v.db_path
                 .map_or_else(|| "Not open".to_owned(), |path| path.display().to_string()),
         ),
+        Control::RevealDataFile => Button::new("settings-reveal-data")
+            .outline()
+            .small()
+            .icon(IconName::FolderOpen)
+            .label("Show in Finder")
+            .disabled(v.db_path.is_none())
+            .on_click(cx.listener(|this, _, _, cx| this.reveal_data_file(cx)))
+            .into_any_element(),
+        Control::BackUp => Button::new("settings-back-up")
+            .outline()
+            .small()
+            .label("Back up…")
+            .on_click(cx.listener(|this, _, window, cx| this.back_up_database(window, cx)))
+            .into_any_element(),
+        Control::Restore => Button::new("settings-restore")
+            .danger()
+            .small()
+            .label("Restore…")
+            .on_click(cx.listener(|this, _, window, cx| this.choose_restore(window, cx)))
+            .into_any_element(),
+        Control::Import => Button::new("settings-import")
+            .outline()
+            .small()
+            .label("Import…")
+            .loading(v.importing)
+            .on_click(cx.listener(|this, _, window, cx| this.import_spreadsheet(window, cx)))
+            .into_any_element(),
     }
 }

@@ -4,6 +4,7 @@ pub mod actions;
 mod app;
 mod collection;
 mod components;
+mod data_tools;
 mod forms;
 mod search;
 mod session_view;
@@ -70,6 +71,9 @@ pub struct RootView {
     project_form: ProjectForm,
     settings_form: SettingsForm,
     user_form: UserForm,
+    restore: data_tools::RestoreConfirm,
+    /// A spreadsheet import is being read or applied.
+    importing: bool,
     search: GlobalSearch,
     /// Holds focus in the workspace so window-level actions reach this view.
     focus_handle: FocusHandle,
@@ -79,12 +83,27 @@ pub struct RootView {
 impl RootView {
     pub fn new(startup: Startup, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (db, db_path, startup_error, legacy_import) = match startup {
-            Ok((db, report)) => (
-                Some(db),
-                Some(report.path),
-                None,
-                Some(report.legacy_import),
-            ),
+            Ok((db, report)) => {
+                if let Some(kept) = report.restored_over {
+                    // The notification layer exists only once this view is mounted.
+                    window.defer(cx, move |window, cx| {
+                        window.push_notification(
+                            Notification::success(format!(
+                                "The previous data was kept at {}",
+                                kept.display()
+                            ))
+                            .title("Backup restored"),
+                            cx,
+                        );
+                    });
+                }
+                (
+                    Some(db),
+                    Some(report.path),
+                    None,
+                    Some(report.legacy_import),
+                )
+            }
             Err(err) => (None, None, Some(format!("{err:#}")), None),
         };
         let line_item_form = LineItemForm::new(window, cx);
@@ -119,6 +138,8 @@ impl RootView {
             project_form: ProjectForm::new(window, cx),
             settings_form: SettingsForm::new(window, cx),
             user_form: UserForm::new(window, cx),
+            restore: data_tools::RestoreConfirm::default(),
+            importing: false,
             search: GlobalSearch::new(window, cx),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -335,6 +356,7 @@ impl RootView {
             &mut self.line_item_form.state,
             &mut self.project_form.state,
             &mut self.user_form.state,
+            &mut self.restore.state,
         ] {
             form.close();
         }
@@ -352,6 +374,7 @@ impl RootView {
                 &self.line_item_form.state,
                 &self.project_form.state,
                 &self.user_form.state,
+                &self.restore.state,
             ]
             .iter()
             .any(|form| form.open)
@@ -464,6 +487,7 @@ impl Render for RootView {
             supplier_filter: &supplier_filter,
             supplier_filter_input: &self.supplier_filter,
             supplier_sort_ascending: self.supplier_sort_ascending,
+            importing: self.importing,
             audit_filter: &audit_filter,
             audit_filter_input: &self.audit_filter,
             settings_form: &self.settings_form,
@@ -505,6 +529,9 @@ impl Render for RootView {
         }
         if self.user_form.state.open {
             overlays.push(self.user_form.render(theme, save, cx));
+        }
+        if self.restore.state.open {
+            overlays.push(self.render_restore_confirm(theme, save, cx));
         }
         if self.search.open {
             overlays.push(self.render_search(theme, &user, cx));

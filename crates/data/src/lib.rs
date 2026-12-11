@@ -1,5 +1,7 @@
 pub mod audit;
 pub mod auth;
+pub mod backup;
+pub mod import;
 pub mod legacy;
 mod migrations;
 pub mod price_book;
@@ -28,6 +30,8 @@ pub use auth::{
     reset_password, set_user_status, sign_in, update_user, update_user_permissions, user_count,
     verify_password, NewUser, UserUpdate,
 };
+pub use backup::{apply_staged_restore, backup_database, stage_restore, staged_restore_path};
+pub use import::import_rows;
 pub use legacy::{find_legacy_database, ImportReport, LegacyImport};
 pub use migrations::migrate;
 pub use price_book::{
@@ -89,6 +93,8 @@ pub(crate) fn unique_violation(message: String) -> impl FnOnce(rusqlite::Error) 
 pub struct OpenReport {
     pub path: PathBuf,
     pub legacy_import: LegacyImport,
+    /// Set when a staged restore replaced the database at this start: where the old one was kept.
+    pub restored_over: Option<PathBuf>,
 }
 
 /// A non-blocking SQLite facade for the GPUI client.
@@ -137,6 +143,7 @@ impl DbExecutor {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).context("failed to create database directory")?;
         }
+        let restored_over = backup::apply_staged_restore(&path)?;
 
         // ohmyrust:allow UNBOUNDED_CHANNEL reason="jobs are submitted one per user action; a bound would only block the UI thread"
         let (jobs, rx) = mpsc::channel::<Job>();
@@ -155,6 +162,7 @@ impl DbExecutor {
             OpenReport {
                 path,
                 legacy_import,
+                restored_over,
             },
         ))
     }
