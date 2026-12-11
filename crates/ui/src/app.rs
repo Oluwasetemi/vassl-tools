@@ -7,16 +7,18 @@ pub enum Section {
     Inventory,
     Pricebook,
     Quotations,
+    Projects,
     Suppliers,
     Settings,
 }
 
 impl Section {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Home,
         Self::Inventory,
         Self::Pricebook,
         Self::Quotations,
+        Self::Projects,
         Self::Suppliers,
         Self::Settings,
     ];
@@ -27,6 +29,7 @@ impl Section {
             Self::Inventory => "Inventory",
             Self::Pricebook => "Pricebook",
             Self::Quotations => "Quotations",
+            Self::Projects => "Projects",
             Self::Suppliers => "Suppliers",
             Self::Settings => "Settings",
         }
@@ -38,6 +41,7 @@ impl Section {
             Self::Inventory => "Track stock, reorder points, and movement history.",
             Self::Pricebook => "Maintain vendor pricing and landed-cost assumptions.",
             Self::Quotations => "Build fast, traceable customer quotations.",
+            Self::Projects => "Client jobs that group quotations and the stock they use.",
             Self::Suppliers => "Keep supplier contacts, terms, and reliability notes nearby.",
             Self::Settings => "Configure workspace preferences and data sources.",
         }
@@ -50,7 +54,7 @@ impl Section {
         match self {
             Self::Inventory => Some(Permission::Inventory),
             Self::Pricebook => Some(Permission::Pricebook),
-            Self::Quotations => Some(Permission::Quotations),
+            Self::Quotations | Self::Projects => Some(Permission::Quotations),
             Self::Home | Self::Suppliers | Self::Settings => None,
         }
     }
@@ -68,43 +72,16 @@ impl Section {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct Metric {
-    pub label: &'static str,
-    pub value: &'static str,
-    pub detail: &'static str,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct Activity {
-    pub title: &'static str,
-    pub body: &'static str,
-    pub tone: ActivityTone,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum ActivityTone {
-    Good,
-    Warning,
-    Info,
-}
-
-#[derive(Debug)]
+/// Navigation state that outlives a sign-in.
+#[derive(Debug, Default)]
 pub struct AppState {
     pub selected_section: Section,
-    pub launches: u32,
-    pub db_status: &'static str,
     pub sidebar_collapsed: bool,
 }
 
 impl AppState {
     pub fn new() -> Self {
-        Self {
-            selected_section: Section::Home,
-            launches: 0,
-            db_status: "WAL background worker ready",
-            sidebar_collapsed: false,
-        }
+        Self::default()
     }
 
     pub fn select(&mut self, section: Section) {
@@ -118,63 +95,8 @@ impl AppState {
         }
     }
 
-    pub fn record_launch(&mut self) {
-        self.launches += 1;
-    }
-
     pub fn toggle_sidebar(&mut self) {
         self.sidebar_collapsed = !self.sidebar_collapsed;
-    }
-
-    pub fn metrics(&self) -> [Metric; 4] {
-        [
-            Metric {
-                label: "Core modules",
-                value: "5",
-                detail: "inventory, pricebook, quotations, suppliers, settings",
-            },
-            Metric {
-                label: "Database mode",
-                value: "WAL",
-                detail: self.db_status,
-            },
-            Metric {
-                label: "Client shell",
-                value: "Components",
-                detail: "sleek reusable components and app chrome",
-            },
-            Metric {
-                label: "Instance model",
-                value: "Per worker",
-                detail: "each organization worker can run an isolated database",
-            },
-        ]
-    }
-
-    pub fn activities(&self) -> [Activity; 3] {
-        [
-            Activity {
-                title: "Old app parity mapped",
-                body: "Domain structs and schema cover products, stock entries, projects, quotations, price book entries, suppliers, settings, and audit log.",
-                tone: ActivityTone::Good,
-            },
-            Activity {
-                title: "Non-blocking persistence",
-                body: "The UI will talk to a database worker through command channels so reads and writes never run on the render path.",
-                tone: ActivityTone::Info,
-            },
-            Activity {
-                title: "Next implementation slices",
-                body: "Move each module into its own store + view package, then replace preview cards with live query-backed tables and forms.",
-                tone: ActivityTone::Warning,
-            },
-        ]
-    }
-}
-
-impl Default for AppState {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
@@ -213,6 +135,7 @@ mod tests {
             vec![
                 Section::Home,
                 Section::Quotations,
+                Section::Projects,
                 Section::Suppliers,
                 Section::Settings
             ]

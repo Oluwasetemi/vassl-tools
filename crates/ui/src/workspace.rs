@@ -1,0 +1,441 @@
+//! Everything loaded from the database for the signed-in user, what is selected in it, and the
+//! loads that keep it current.
+
+use std::collections::HashMap;
+
+use anyhow::Result;
+use gpui::{Context, Window};
+use vassl_tools_core::{
+    AuditEntry, PriceEntry, Product, Project, Quotation, QuotationItem, StockEntry, StockLevel,
+    Supplier,
+};
+use vassl_tools_data::{
+    latest_audit, list_price_entries, list_products, list_projects, list_quotation_items,
+    list_quotations, list_stock_entries_for_product, list_suppliers, load_app_settings,
+    stock_on_hand,
+};
+
+use crate::{
+    app::Section,
+    collection::{keep_selection, Collection},
+    RootView,
+};
+
+/// Products with the stock on hand of each.
+#[derive(Debug, Default)]
+pub(crate) struct Inventory {
+    pub products: Vec<Product>,
+    pub on_hand: HashMap<i64, f64>,
+}
+
+#[derive(Default)]
+pub(crate) struct Workspace {
+    pub suppliers: Collection<Supplier>,
+    pub products: Collection<Product>,
+    pub on_hand: HashMap<i64, f64>,
+    pub price_entries: Collection<PriceEntry>,
+    pub quotations: Collection<Quotation>,
+    pub projects: Collection<Project>,
+    /// Line items of the selected quotation.
+    pub quotation_items: Collection<QuotationItem>,
+    /// Stock movements of the selected product.
+    pub stock_history: Collection<StockEntry>,
+    pub latest_audit: Option<AuditEntry>,
+}
+
+impl Workspace {
+    pub fn collection_error(&self, section: Section) -> Option<&str> {
+        match section {
+            Section::Suppliers => self.suppliers.error.as_deref(),
+            Section::Inventory => self.products.error.as_deref(),
+            Section::Pricebook => self.price_entries.error.as_deref(),
+            Section::Quotations => self.quotations.error.as_deref(),
+            Section::Projects => self.projects.error.as_deref(),
+            Section::Home | Section::Settings => None,
+        }
+    }
+
+    pub fn collection_loading(&self, section: Section) -> bool {
+        fn first_load<T>(collection: &Collection<T>) -> bool {
+            collection.loading && collection.items.is_empty()
+        }
+        match section {
+            Section::Suppliers => first_load(&self.suppliers),
+            Section::Inventory => first_load(&self.products),
+            Section::Pricebook => first_load(&self.price_entries),
+            Section::Quotations => first_load(&self.quotations),
+            Section::Projects => first_load(&self.projects),
+            Section::Home | Section::Settings => false,
+        }
+    }
+
+    pub fn on_hand(&self, product_id: i64) -> f64 {
+        self.on_hand.get(&product_id).copied().unwrap_or(0.0)
+    }
+
+    pub fn stock_level(&self, product: &Product) -> StockLevel {
+        product.stock_level(self.on_hand(product.id))
+    }
+
+    /// Products at or below their restock threshold, lowest cover first.
+    pub fn restock_alerts(&self) -> Vec<&Product> {
+        let mut alerts = self
+            .products
+            .items
+            .iter()
+            .filter(|product| self.stock_level(product).needs_restock())
+            .collect::<Vec<_>>();
+        alerts.sort_by(|left, right| {
+            let cover = |product: &Product| self.on_hand(product.id) / product.min_stock_level;
+            cover(left).total_cmp(&cover(right))
+        });
+        alerts
+    }
+
+    pub fn product(&self, id: i64) -> Option<&Product> {
+        self.products.find(|product| product.id == id)
+    }
+
+    pub fn project(&self, id: i64) -> Option<&Project> {
+        self.projects.find(|project| project.id == id)
+    }
+
+    pub fn supplier(&self, id: i64) -> Option<&Supplier> {
+        self.suppliers.find(|supplier| supplier.id == id)
+    }
+
+    pub fn quotation(&self, id: i64) -> Option<&Quotation> {
+        self.quotations.find(|quotation| quotation.id == id)
+    }
+
+    pub fn quotation_count(&self, project_id: i64) -> usize {
+        self.quotations
+            .items
+            .iter()
+            .filter(|quotation| quotation.project_id == project_id)
+            .count()
+    }
+
+    /// The selling price in force for `product_id`: the entry with the latest effective date.
+    pub fn current_price(&self, product_id: i64) -> Option<&PriceEntry> {
+        self.price_entries
+            .items
+            .iter()
+            .filter(|entry| entry.product_id == product_id)
+            .max_by(|left, right| {
+                left.effective_date
+                    .cmp(&right.effective_date)
+                    .then(left.id.cmp(&right.id))
+            })
+    }
+}
+
+/// The row picked in each section.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Selection {
+    pub supplier: Option<i64>,
+    pub product: Option<i64>,
+    pub price_entry: Option<i64>,
+    pub quotation: Option<i64>,
+    pub project: Option<i64>,
+}
+
+/// The record whose delete is waiting for confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DeleteTarget {
+    Supplier,
+    Product,
+    PriceEntry,
+    Quotation,
+    Project,
+    QuotationItem(i64),
+}
+
+impl RootView {
+    pub(crate) fn refresh_latest_audit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_db(
+            window,
+            cx,
+            |conn| latest_audit(conn),
+            |this, result, _, _| {
+                // The status bar is informational; a failed read keeps the previous entry.
+                if let Ok(entry) = result {
+                    this.data.latest_audit = entry;
+                }
+            },
+        );
+    }
+
+    pub(crate) fn apply_suppliers(&mut self, result: Result<Vec<Supplier>>) {
+        self.data.suppliers.finish(result);
+        keep_selection(
+            &mut self.selection.supplier,
+            &self.data.suppliers.items,
+            |supplier| supplier.id,
+        );
+    }
+
+    pub(crate) fn apply_inventory(
+        &mut self,
+        result: Result<Inventory>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let products = result.map(|inventory| {
+            self.data.on_hand = inventory.on_hand;
+            inventory.products
+        });
+        self.data.products.finish(products);
+        keep_selection(
+            &mut self.selection.product,
+            &self.data.products.items,
+            |product| product.id,
+        );
+        // Movements change with every stock entry, so reload them even if the row is the same.
+        self.load_stock_history(window, cx);
+    }
+
+    pub(crate) fn apply_price_entries(&mut self, result: Result<Vec<PriceEntry>>) {
+        self.data.price_entries.finish(result);
+        keep_selection(
+            &mut self.selection.price_entry,
+            &self.data.price_entries.items,
+            |entry| entry.id,
+        );
+    }
+
+    pub(crate) fn apply_quotations(
+        &mut self,
+        result: Result<Vec<Quotation>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.data.quotations.finish(result);
+        keep_selection(
+            &mut self.selection.quotation,
+            &self.data.quotations.items,
+            |quotation| quotation.id,
+        );
+        self.load_quotation_items(window, cx);
+    }
+
+    pub(crate) fn apply_projects(&mut self, result: Result<Vec<Project>>) {
+        self.data.projects.finish(result);
+        keep_selection(
+            &mut self.selection.project,
+            &self.data.projects.items,
+            |project| project.id,
+        );
+    }
+
+    pub(crate) fn reload_inventory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.data.products.start_loading();
+        self.run_db(window, cx, load_inventory, Self::apply_inventory);
+    }
+
+    pub(crate) fn reload_quotations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.data.quotations.start_loading();
+        self.run_db(
+            window,
+            cx,
+            |conn| list_quotations(conn),
+            Self::apply_quotations,
+        );
+    }
+
+    pub(crate) fn reload_section(
+        &mut self,
+        section: Section,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match section {
+            Section::Suppliers => {
+                self.data.suppliers.start_loading();
+                self.run_db(
+                    window,
+                    cx,
+                    |conn| list_suppliers(conn),
+                    |this, result, _, _| this.apply_suppliers(result),
+                );
+            }
+            Section::Inventory => self.reload_inventory(window, cx),
+            Section::Pricebook => {
+                self.data.price_entries.start_loading();
+                self.run_db(
+                    window,
+                    cx,
+                    |conn| list_price_entries(conn),
+                    |this, result, _, _| this.apply_price_entries(result),
+                );
+            }
+            Section::Quotations => self.reload_quotations(window, cx),
+            Section::Projects => {
+                self.data.projects.start_loading();
+                self.run_db(
+                    window,
+                    cx,
+                    |conn| list_projects(conn),
+                    |this, result, _, _| this.apply_projects(result),
+                );
+            }
+            Section::Home | Section::Settings => {}
+        }
+    }
+
+    /// Loads everything the signed-in user can see, plus the lists other views look things up
+    /// in (products, prices, suppliers and projects).
+    pub(crate) fn load_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for section in Section::ALL {
+            self.reload_section(section, window, cx);
+        }
+        self.run_db(
+            window,
+            cx,
+            |conn| load_app_settings(conn),
+            |this, result, window, cx| match result {
+                Ok(settings) => this.settings_form.apply(settings, window, cx),
+                Err(err) => this.settings_form.state.error = Some(format!("{err:#}")),
+            },
+        );
+        self.refresh_latest_audit(window, cx);
+    }
+
+    pub(crate) fn load_quotation_items(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(quotation_id) = self.selection.quotation else {
+            self.data.quotation_items = Collection::default();
+            return;
+        };
+        self.data.quotation_items.start_loading();
+        self.run_db(
+            window,
+            cx,
+            move |conn| list_quotation_items(conn, quotation_id),
+            move |this, result, _, _| {
+                // Ignore an answer for a quotation that is no longer selected.
+                if this.selection.quotation == Some(quotation_id) {
+                    this.data.quotation_items.finish(result);
+                }
+            },
+        );
+    }
+
+    pub(crate) fn load_stock_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(product_id) = self.selection.product else {
+            self.data.stock_history = Collection::default();
+            return;
+        };
+        self.data.stock_history.start_loading();
+        self.run_db(
+            window,
+            cx,
+            move |conn| list_stock_entries_for_product(conn, product_id),
+            move |this, result, _, _| {
+                if this.selection.product == Some(product_id) {
+                    this.data.stock_history.finish(result);
+                }
+            },
+        );
+    }
+
+    pub(crate) fn select_quotation(
+        &mut self,
+        id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selection.quotation != Some(id) {
+            self.selection.quotation = Some(id);
+            self.data.quotation_items = Collection::default();
+            self.load_quotation_items(window, cx);
+        }
+        self.pending_delete = None;
+    }
+
+    pub(crate) fn select_product(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selection.product != Some(id) {
+            self.selection.product = Some(id);
+            self.data.stock_history = Collection::default();
+            self.load_stock_history(window, cx);
+        }
+        self.pending_delete = None;
+    }
+}
+
+/// Products and stock on hand, read together so they agree.
+pub(crate) fn load_inventory(conn: &mut vassl_tools_data::Connection) -> Result<Inventory> {
+    Ok(Inventory {
+        products: list_products(conn)?,
+        on_hand: stock_on_hand(conn)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn product(id: i64, minimum: f64) -> Product {
+        Product {
+            id,
+            sku: format!("SKU-{id}"),
+            name: format!("Product {id}"),
+            category: None,
+            unit: "pcs".into(),
+            min_stock_level: minimum,
+            description: None,
+            notes: None,
+            preferred_supplier_id: None,
+            created_at: String::new(),
+            model_number: None,
+            part_number: None,
+            duty_percent: 0.0,
+            end_of_life: false,
+            replacement: None,
+        }
+    }
+
+    #[test]
+    fn restock_alerts_list_lowest_cover_first() {
+        let mut data = Workspace::default();
+        data.products.replace(vec![
+            product(1, 10.0),
+            product(2, 10.0),
+            product(3, 0.0),
+            product(4, 5.0),
+        ]);
+        data.on_hand = HashMap::from([(1, 11.0), (2, 2.0), (3, 0.0), (4, 50.0)]);
+        let alerts = data
+            .restock_alerts()
+            .into_iter()
+            .map(|product| product.id)
+            .collect::<Vec<_>>();
+        assert_eq!(alerts, vec![2, 1]);
+    }
+
+    #[test]
+    fn current_price_uses_latest_effective_date() {
+        let entry = |id, date: &str, price| PriceEntry {
+            id,
+            product_id: 7,
+            quantity: 1.0,
+            cost_price_usd: 0.0,
+            duty_cost_usd: 0.0,
+            markup_percent: 0.0,
+            selling_price_usd: price,
+            effective_date: date.into(),
+            notes: None,
+            currency: "USD".into(),
+        };
+        let mut data = Workspace::default();
+        // The back-dated entry was inserted last but must not win.
+        data.price_entries.replace(vec![
+            entry(1, "2026-03-01", 20.0),
+            entry(2, "2026-01-01", 10.0),
+        ]);
+        assert_eq!(
+            data.current_price(7).map(|e| e.selling_price_usd),
+            Some(20.0)
+        );
+        assert!(data.current_price(8).is_none());
+    }
+}
