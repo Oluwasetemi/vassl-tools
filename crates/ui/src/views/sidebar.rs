@@ -32,7 +32,9 @@ use crate::{
 };
 
 const EXPANDED_WIDTH: f32 = 252.;
-const RAIL_WIDTH: f32 = 60.;
+const RAIL_WIDTH: f32 = 72.;
+/// Room for the window's traffic lights, which sit over the sidebar.
+const TITLEBAR_HEIGHT: f32 = 38.;
 
 pub(crate) fn render(
     v: &ViewCtx<'_>,
@@ -100,38 +102,49 @@ fn header(theme: Theme, collapsed: bool, cx: &mut Context<RootView>) -> impl Int
         return v_flex()
             .items_center()
             .gap_2()
-            .pt(px(14.))
+            .pt(px(TITLEBAR_HEIGHT))
             .pb(px(8.))
             .child(logo(theme))
             .child(toggle);
     }
 
-    v_flex().px(px(14.)).pt(px(14.)).pb(px(10.)).child(
-        h_flex()
-            .gap(px(10.))
-            .items_center()
-            .child(logo(theme))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.bright_white)
-                            .child("VASSL Tools"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(theme.muted)
-                            .truncate()
-                            .child("Security systems supply"),
-                    ),
-            )
-            .child(toggle),
-    )
+    v_flex()
+        .child(
+            // The collapse button shares the title bar with the traffic lights.
+            h_flex()
+                .h(px(TITLEBAR_HEIGHT))
+                .px(px(10.))
+                .items_center()
+                .justify_end()
+                .child(toggle),
+        )
+        .child(
+            h_flex()
+                .px(px(14.))
+                .pb(px(12.))
+                .gap(px(10.))
+                .items_center()
+                .child(logo(theme))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(14.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.bright_white)
+                                .child("VASSL Tools"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme.muted_strong)
+                                .truncate()
+                                .child("Security systems supply"),
+                        ),
+                ),
+        )
 }
 
 /// The brand mark: a monogram on an accent gradient.
@@ -168,7 +181,7 @@ fn quick_actions(
         .filter(|section| *section != Section::Settings)
         .filter_map(|section| primary_action(section, v.user).map(|label| (section, label)))
         .collect();
-    let new_button = new_menu(collapsed, creatable, root.clone());
+    let new_button = new_menu(theme, collapsed, creatable, root.clone());
 
     let search_root = root.clone();
     let open_search = move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut gpui::App| {
@@ -216,7 +229,7 @@ fn quick_actions(
                 .on_click(open_search)
                 .child(Icon::new(IconName::Search).size(px(14.)))
                 .child(div().flex_1().text_size(px(13.)).child("Search"))
-                .children(shortcut.map(|kbd| kbd.outline())),
+                .children(shortcut.map(|kbd| kbd.appearance(false))),
         )
         .child(new_button)
         .into_any_element()
@@ -224,6 +237,7 @@ fn quick_actions(
 
 /// "New" opens a menu of every record the user may create, wherever they are.
 fn new_menu(
+    theme: Theme,
     collapsed: bool,
     creatable: Vec<(Section, &'static str)>,
     root: WeakEntity<RootView>,
@@ -234,7 +248,11 @@ fn new_menu(
     let button = if collapsed {
         button.ghost()
     } else {
-        button.outline()
+        button
+            .ghost()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.surface)
     };
     button
         .disabled(creatable.is_empty())
@@ -319,9 +337,9 @@ fn group_heading(
         .rounded(px(6.))
         .text_size(px(11.))
         .font_weight(FontWeight::MEDIUM)
-        .text_color(theme.muted)
+        .text_color(theme.muted_strong)
         .cursor_pointer()
-        .hover(|style| style.text_color(theme.muted_strong))
+        .hover(|style| style.text_color(theme.foreground))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.state.toggle_group(group);
             cx.notify();
@@ -572,17 +590,19 @@ fn recent_row(theme: Theme, row: RecentRow, cx: &mut Context<RootView>) -> impl 
                         .text_color(theme.foreground)
                         .child(row.reference),
                 )
-                .children(
-                    row.age
-                        .map(|age| div().text_size(px(11.)).text_color(theme.muted).child(age)),
-                ),
+                .children(row.age.map(|age| {
+                    div()
+                        .text_size(px(11.))
+                        .text_color(theme.muted_strong)
+                        .child(age)
+                })),
         )
         .child(
             div()
                 .pl(px(15.))
                 .truncate()
                 .text_size(px(11.))
-                .text_color(theme.muted)
+                .text_color(theme.muted_strong)
                 .child(format!("{} · {}", row.status.label(), row.context)),
         )
 }
@@ -733,7 +753,7 @@ fn account_menu(v: &ViewCtx<'_>, collapsed: bool, root: WeakEntity<RootView>) ->
                         .child(
                             div()
                                 .text_size(px(11.))
-                                .text_color(theme.muted)
+                                .text_color(theme.muted_strong)
                                 .child(user_role(v.user)),
                         ),
                 )
@@ -800,7 +820,7 @@ fn version_line(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> impl IntoElement
         .items_center()
         .gap_1()
         .text_size(px(11.))
-        .text_color(theme.muted)
+        .text_color(theme.muted_strong)
         .child(format!("v{}", env!("CARGO_PKG_VERSION")))
         .when(up_to_date, |this| {
             this.child("·").child(

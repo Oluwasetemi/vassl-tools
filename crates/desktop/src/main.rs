@@ -25,6 +25,9 @@ fn main() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             gpui_component::init(cx);
+            // The app is drawn dark whatever the system appearance, so menus, inputs and
+            // tooltips from gpui-component must be dark too.
+            gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
             cx.on_action(|_: &Quit, cx| cx.quit());
             cx.bind_keys([
                 KeyBinding::new("cmd-q", Quit, None),
