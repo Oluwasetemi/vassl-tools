@@ -59,6 +59,7 @@ pub(crate) enum Control {
     /// The shortcut at this index of [`crate::actions::SHORTCUTS`].
     Shortcut(usize),
     Version,
+    Updates,
     DataFile,
     AddUser,
     /// Expands to one row per account.
@@ -205,6 +206,11 @@ impl SettingsPage {
                 heading: "VASSL Tools",
                 rows: vec![
                     row("Version", "The build you are running.", Control::Version),
+                    row(
+                        "Updates",
+                        "New versions are checked for after launch and installed when you restart.",
+                        Control::Updates,
+                    ),
                     row(
                         "Data file",
                         "Everything is saved in this SQLite file on this computer.",

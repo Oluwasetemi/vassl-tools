@@ -20,6 +20,8 @@ actions!(
         ShowSuppliers,
         ShowAuditLog,
         ShowSettings,
+        /// Asks GitHub for a newer release and says what it found.
+        CheckForUpdates,
     ]
 );
 

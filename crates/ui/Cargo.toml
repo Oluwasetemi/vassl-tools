@@ -13,4 +13,7 @@ gpui-component.workspace = true
 vassl-tools-core.workspace = true
 vassl-tools-data.workspace = true
 vassl-tools-import.workspace = true
+vassl-tools-update.workspace = true
+futures-util.workspace = true
+semver.workspace = true
 dirs.workspace = true

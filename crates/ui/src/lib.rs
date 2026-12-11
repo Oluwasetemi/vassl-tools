@@ -10,6 +10,7 @@ mod search;
 mod session_view;
 mod settings_pages;
 mod theme;
+mod updates;
 mod views;
 mod workspace;
 
@@ -30,8 +31,8 @@ use vassl_tools_data::{
 };
 
 use actions::{
-    NewRecord, OpenSearch, ShowAuditLog, ShowDashboard, ShowInventory, ShowPricebook, ShowProjects,
-    ShowQuotations, ShowSettings, ShowSuppliers,
+    CheckForUpdates, NewRecord, OpenSearch, ShowAuditLog, ShowDashboard, ShowInventory,
+    ShowPricebook, ShowProjects, ShowQuotations, ShowSettings, ShowSuppliers,
 };
 use forms::{
     text_input, LineItemForm, PriceForm, ProductForm, ProjectForm, QuotationForm, SaveState,
@@ -74,6 +75,7 @@ pub struct RootView {
     restore: data_tools::RestoreConfirm,
     /// A spreadsheet import is being read or applied.
     importing: bool,
+    updates: updates::Updates,
     search: GlobalSearch,
     /// Holds focus in the workspace so window-level actions reach this view.
     focus_handle: FocusHandle,
@@ -140,6 +142,7 @@ impl RootView {
             user_form: UserForm::new(window, cx),
             restore: data_tools::RestoreConfirm::default(),
             importing: false,
+            updates: updates::Updates::new(),
             search: GlobalSearch::new(window, cx),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -155,6 +158,7 @@ impl RootView {
                 Err(err) => this.startup_error = Some(format!("{err:#}")),
             },
         );
+        view.schedule_update_check(window, cx);
         view
     }
 }
@@ -488,6 +492,7 @@ impl Render for RootView {
             supplier_filter_input: &self.supplier_filter,
             supplier_sort_ascending: self.supplier_sort_ascending,
             importing: self.importing,
+            updates: &self.updates.status,
             audit_filter: &audit_filter,
             audit_filter_input: &self.audit_filter,
             settings_form: &self.settings_form,
@@ -571,6 +576,9 @@ impl Render for RootView {
             .on_action(
                 cx.listener(|this, _: &ShowSettings, w, cx| this.show(Section::Settings, w, cx)),
             )
+            .on_action(cx.listener(|this, _: &CheckForUpdates, window, cx| {
+                this.check_for_updates(true, window, cx);
+            }))
             .child(
                 div()
                     .relative()
