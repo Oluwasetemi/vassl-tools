@@ -80,14 +80,17 @@ pub enum ProjectError {
     MissingName,
     #[error("Enter the client's name.")]
     MissingClient,
+    #[error("{0} must look like 2026-12-31.")]
+    InvalidDate(&'static str),
 }
 
 impl NewProject {
-    /// Trims every field, turns blank optional fields into `None` and checks required ones.
+    /// Trims every field, turns blank optional fields into `None` and checks required and date
+    /// fields.
     ///
     /// # Errors
     ///
-    /// Fails when the project name or client name is blank.
+    /// Fails when the project name or client name is blank, or a date is not `YYYY-MM-DD`.
     pub fn normalized(mut self) -> Result<Self, ProjectError> {
         self.name = self.name.trim().to_owned();
         self.client_name = self.client_name.trim().to_owned();
@@ -113,6 +116,17 @@ impl NewProject {
                 .take()
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty());
+        }
+        for (label, value) in [
+            ("Start date", self.date_started.as_deref()),
+            ("Completion date", self.date_completed.as_deref()),
+            ("Sign-off date", self.signedoff_date.as_deref()),
+        ] {
+            if let Some(date) = value {
+                if !crate::is_iso_date(date) {
+                    return Err(ProjectError::InvalidDate(label));
+                }
+            }
         }
         Ok(self)
     }
@@ -155,5 +169,55 @@ mod tests {
         for status in ProjectStatus::ALL {
             assert_eq!(ProjectStatus::from_slug(status.slug()), Some(status));
         }
+    }
+
+    #[test]
+    fn normalized_checks_optional_dates_when_present() {
+        let valid = NewProject {
+            name: "Head office CCTV".into(),
+            client_name: "Acme".into(),
+            date_started: Some(" 2024-02-29 ".into()),
+            date_completed: Some("   ".into()),
+            signedoff_date: Some("2026-12-31".into()),
+            ..Default::default()
+        }
+        .normalized()
+        .unwrap();
+        assert_eq!(valid.date_started.as_deref(), Some("2024-02-29"));
+        assert_eq!(valid.date_completed, None);
+        assert_eq!(valid.signedoff_date.as_deref(), Some("2026-12-31"));
+
+        let bad_start = NewProject {
+            name: "Site".into(),
+            client_name: "Acme".into(),
+            date_started: Some("2026-1-5".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            bad_start.normalized().unwrap_err(),
+            ProjectError::InvalidDate("Start date")
+        );
+
+        let impossible_completed = NewProject {
+            name: "Site".into(),
+            client_name: "Acme".into(),
+            date_completed: Some("2026-02-29".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            impossible_completed.normalized().unwrap_err(),
+            ProjectError::InvalidDate("Completion date")
+        );
+
+        let bad_signoff = NewProject {
+            name: "Site".into(),
+            client_name: "Acme".into(),
+            signedoff_date: Some("soon".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            bad_signoff.normalized().unwrap_err(),
+            ProjectError::InvalidDate("Sign-off date")
+        );
     }
 }
