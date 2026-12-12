@@ -90,7 +90,11 @@ pub fn list_audit(conn: &Connection, filter: &str, limit: usize) -> Result<Audit
             .replace('%', "\\%")
             .replace('_', "\\_")
     );
-    let record_id = query.strip_prefix('#').unwrap_or(&query).parse::<i64>().ok();
+    let record_id = query
+        .strip_prefix('#')
+        .unwrap_or(&query)
+        .parse::<i64>()
+        .ok();
     let tables = serde_json::to_string(&tables_with_kind_matching(&query))?;
     let condition = "(?1 = '' \
          OR lower(changed_by) LIKE ?2 ESCAPE '\\' \

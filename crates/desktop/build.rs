@@ -6,10 +6,7 @@ fn main() {
     assert!(windows_version("0.2.0-beta.3") > windows_version("0.2.0-beta.2"));
     assert!(windows_version("0.2.0") > windows_version("0.2.0-rc.1"));
     assert!(windows_version("0.2.1-alpha.1") > windows_version("0.2.0"));
-    assert_eq!(
-        windows_version("0.2.0+build.1"),
-        windows_version("0.2.0")
-    );
+    assert_eq!(windows_version("0.2.0+build.1"), windows_version("0.2.0"));
     #[cfg(windows)]
     windows_resources();
 }
