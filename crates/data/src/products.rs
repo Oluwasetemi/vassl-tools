@@ -301,6 +301,7 @@ mod tests {
         )
         .unwrap();
         sign_in(&conn, "clerk", "secret123").unwrap().unwrap();
+        crate::change_own_password(&conn, "secret123", "clerkpass1").unwrap();
 
         let err = delete_product(&conn, product.id).unwrap_err();
         assert!(err.to_string().contains("delete"), "{err}");

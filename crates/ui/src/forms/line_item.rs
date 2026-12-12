@@ -161,22 +161,49 @@ impl RootView {
         let Some(product) = self.data.product(*product_id) else {
             return;
         };
-        let form = &self.line_item_form;
         let description = product
             .description
             .clone()
             .filter(|text| !text.is_empty())
             .unwrap_or_else(|| product.name.clone());
+        let unit = product.unit.clone();
+        let (unit_price, error) = match self.data.current_price(*product_id) {
+            Some(price) if price.currency.eq_ignore_ascii_case("USD") => {
+                (format!("{:.2}", price.selling_price_usd), None)
+            }
+            Some(price) if price.currency.eq_ignore_ascii_case("JMD") => {
+                let rate = self
+                    .line_item_form
+                    .quotation_id
+                    .and_then(|qid| self.data.quotation(qid))
+                    .map(|quote| quote.exchange_rate_jmd)
+                    .filter(|rate| rate.is_finite() && *rate > 0.0)
+                    .unwrap_or_else(|| {
+                        let default_rate =
+                            self.settings_form.quotation_defaults().exchange_rate_jmd;
+                        if default_rate.is_finite() && default_rate > 0.0 {
+                            default_rate
+                        } else {
+                            157.5
+                        }
+                    });
+                (format!("{:.2}", price.selling_price_usd / rate), None)
+            }
+            Some(price) => (
+                String::new(),
+                Some(format!(
+                    "{}'s price is in {} and must be converted to USD manually.",
+                    product.name, price.currency
+                )),
+            ),
+            None => (String::new(), None),
+        };
+
+        let form = &mut self.line_item_form;
         set(&form.description, description, window, cx);
-        set(&form.unit, product.unit.clone(), window, cx);
-        if let Some(price) = self.data.current_price(*product_id) {
-            set(
-                &form.unit_price,
-                format!("{:.2}", price.selling_price_usd),
-                window,
-                cx,
-            );
-        }
+        set(&form.unit, unit, window, cx);
+        set(&form.unit_price, unit_price, window, cx);
+        form.state.error = error;
         cx.notify();
     }
 

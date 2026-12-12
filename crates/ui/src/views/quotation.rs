@@ -5,7 +5,7 @@ use gpui_component::{
     button::{Button, ButtonVariants},
     h_flex, v_flex, IconName, Sizable as _,
 };
-use vassl_tools_core::{Quotation, QuotationStatus, QuotationTotals};
+use vassl_tools_core::{Permission, Quotation, QuotationItem, QuotationStatus, QuotationTotals};
 
 use super::{
     confirm_delete, delete_button, detail::heading, detail::section_title, detail_line, jmd,
@@ -40,6 +40,11 @@ pub(super) fn detail(
         || "Unknown project".to_owned(),
         |project| format!("{} · {}", project.name, project.client_name),
     );
+    let lines_for_quote: &[QuotationItem] = if v.data.quotation_items_for == Some(quotation.id) {
+        &v.data.quotation_items.items
+    } else {
+        &[]
+    };
     let id = quotation.id;
     v_flex()
         .gap_3()
@@ -144,10 +149,10 @@ pub(super) fn detail(
                         })),
                 ),
         )
-        .child(lines(v, cx))
+        .child(lines(v, quotation.id, cx))
         .child(totals(
             theme,
-            &QuotationTotals::compute(quotation, &v.data.quotation_items.items),
+            &QuotationTotals::compute(quotation, lines_for_quote),
         ))
         .when_some(quotation.notes.as_ref(), |this, notes| {
             this.child(detail_line(theme, "Notes", notes))
@@ -155,16 +160,19 @@ pub(super) fn detail(
         .into_any_element()
 }
 
-fn lines(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement {
+fn lines(v: &ViewCtx<'_>, quotation_id: i64, cx: &mut Context<RootView>) -> AnyElement {
     let theme = v.theme;
     let items = &v.data.quotation_items;
-    if let Some(error) = &items.error {
-        return div()
-            .text_color(theme.bright_red)
-            .child(error.clone())
-            .into_any_element();
+    let matches_quote = v.data.quotation_items_for == Some(quotation_id);
+    if matches_quote {
+        if let Some(error) = &items.error {
+            return div()
+                .text_color(theme.bright_red)
+                .child(error.clone())
+                .into_any_element();
+        }
     }
-    if items.items.is_empty() {
+    if !matches_quote || items.items.is_empty() {
         return div()
             .p(px(12.))
             .rounded(px(10.))
@@ -172,13 +180,14 @@ fn lines(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement {
             .border_color(theme.border)
             .text_size(px(12.))
             .text_color(theme.muted)
-            .child(if items.loading {
+            .child(if !matches_quote || items.loading {
                 "Loading lines…"
             } else {
                 "No lines yet. Add products or custom lines such as labour."
             })
             .into_any_element();
     }
+    let can_delete = v.user.can(Permission::Delete);
     v_flex()
         .rounded(px(10.))
         .border_1()
@@ -240,28 +249,30 @@ fn lines(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement {
                                     cx.notify();
                                 })),
                         )
-                        .child(
-                            Button::new(SharedString::from(format!("remove-line-{item_id}")))
-                                .ghost()
-                                .xsmall()
-                                .label(if confirming {
-                                    "Confirm remove"
-                                } else {
-                                    "Remove"
-                                })
-                                .when(confirming, |button| button.danger())
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if this.pending_delete
-                                        == Some(DeleteTarget::QuotationItem(item_id))
-                                    {
-                                        this.delete_line_item(item_id, window, cx);
+                        .when(can_delete, |row| {
+                            row.child(
+                                Button::new(SharedString::from(format!("remove-line-{item_id}")))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(if confirming {
+                                        "Confirm remove"
                                     } else {
-                                        this.pending_delete =
-                                            Some(DeleteTarget::QuotationItem(item_id));
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
+                                        "Remove"
+                                    })
+                                    .when(confirming, |button| button.danger())
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if this.pending_delete
+                                            == Some(DeleteTarget::QuotationItem(item_id))
+                                        {
+                                            this.delete_line_item(item_id, window, cx);
+                                        } else {
+                                            this.pending_delete =
+                                                Some(DeleteTarget::QuotationItem(item_id));
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
                 )
         }))
         .into_any_element()

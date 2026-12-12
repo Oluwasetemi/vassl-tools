@@ -65,7 +65,7 @@ pub(crate) fn hits_for(query: &str, data: &Workspace, user: &AuthUser) -> Vec<Se
 
 impl RootView {
     pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.session.is_none() || self.auth_gate().is_some() || self.search.open {
+        if self.session.is_none() || self.auth_gate().is_some() || self.overlay_open() {
             return;
         }
         self.search.open = true;
@@ -156,6 +156,7 @@ impl RootView {
         div()
             .absolute()
             .inset_0()
+            .occlude()
             .flex()
             .justify_center()
             .pt(px(96.))

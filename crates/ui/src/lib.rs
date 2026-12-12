@@ -407,7 +407,7 @@ impl RootView {
                 .session
                 .as_ref()
                 .is_some_and(|user| section.is_visible_to(user));
-        if !allowed {
+        if !allowed || (self.overlay_open() && !self.search.open) {
             return;
         }
         if self.search.open {

@@ -408,6 +408,7 @@ mod tests {
         )
         .unwrap();
         sign_in(&conn, "clerk", "password1").unwrap().unwrap();
+        crate::change_own_password(&conn, "password1", "clerkpass1").unwrap();
 
         let existing = dir.path().join("existing.sqlite");
         std::fs::write(&existing, b"previous-backup").unwrap();

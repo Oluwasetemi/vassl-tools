@@ -109,7 +109,7 @@ impl UserForm {
     }
 
     fn read(&self, cx: &App) -> Result<UserRequest, String> {
-        let password = value(&self.password, cx);
+        let password = self.password.read(cx).value().to_string();
         match self.state.editing {
             None => {
                 let username = value(&self.username, cx);

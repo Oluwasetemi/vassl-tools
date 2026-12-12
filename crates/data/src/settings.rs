@@ -2,7 +2,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
-use crate::{get_setting, session, set_setting, write};
+use crate::{audit::log_audit, get_setting, session, set_setting, write};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -49,11 +49,14 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
     })
 }
 
-/// Saves workspace defaults. Any signed-in user may change them.
+/// Saves workspace defaults and records an audit entry. Any signed-in user may change them.
 pub fn save_app_settings(conn: &Connection, settings: &AppSettings) -> Result<()> {
     write(conn, |conn| {
         session::require(conn, &[])?;
-        save_all(conn, settings)
+        let old = load_app_settings(conn)?;
+        save_all(conn, settings)?;
+        log_audit(conn, "settings", 0, "update", Some(&old), Some(settings))?;
+        Ok(())
     })
 }
 
