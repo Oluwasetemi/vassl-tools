@@ -305,10 +305,12 @@ impl RootView {
                 })
                 .await;
             this.update_in(cx, |this, window, cx| match result {
-                Ok(restart_path) => {
+                Ok(vassl_tools_update::Installed::Restart(restart_path)) => {
                     cx.set_restart_path(restart_path);
                     cx.restart();
                 }
+                // Windows Installer takes over and starts the app again when it is done.
+                Ok(vassl_tools_update::Installed::HandedOff) => cx.quit(),
                 Err(err) => {
                     Self::notify_error(window, "The update could not be installed", &err, cx);
                     this.updates.status = UpdateStatus::Failed {

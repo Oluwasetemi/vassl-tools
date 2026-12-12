@@ -2,6 +2,8 @@ use anyhow::Result;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
+use vassl_tools_core::Permission;
+
 use crate::{audit::log_audit, get_setting, session, set_setting, write};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,10 +51,11 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
     })
 }
 
-/// Saves workspace defaults and records an audit entry. Any signed-in user may change them.
+/// Saves workspace defaults and records an audit entry. The exchange rate, GCT and quotation
+/// defaults shape every future quotation, so only administrators may change them.
 pub fn save_app_settings(conn: &Connection, settings: &AppSettings) -> Result<()> {
     write(conn, |conn| {
-        session::require(conn, &[])?;
+        session::require(conn, &[Permission::Admin])?;
         let old = load_app_settings(conn)?;
         save_all(conn, settings)?;
         log_audit(conn, "settings", 0, "update", Some(&old), Some(settings))?;
@@ -85,4 +88,69 @@ fn save_all(conn: &Connection, settings: &AppSettings) -> Result<()> {
         &settings.quotations_validity_days,
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::signed_in_conn;
+
+    #[test]
+    fn administrators_save_defaults_and_the_change_is_audited() {
+        let conn = signed_in_conn();
+        let mut settings = load_app_settings(&conn).unwrap();
+        settings.pricebook_usd_to_jmd_rate = "160".into();
+        save_app_settings(&conn, &settings).unwrap();
+        assert_eq!(
+            load_app_settings(&conn).unwrap().pricebook_usd_to_jmd_rate,
+            "160"
+        );
+        let audited: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE table_name = 'settings'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(audited, 1);
+    }
+
+    #[test]
+    fn staff_cannot_change_shared_defaults() {
+        let conn = signed_in_conn();
+        crate::create_user(
+            &conn,
+            &crate::NewUser {
+                username: "clerk".into(),
+                password: "password1".into(),
+                is_admin: false,
+                permissions: vassl_tools_core::Permissions {
+                    quotations: true,
+                    pricebook: true,
+                    ..Default::default()
+                },
+            },
+        )
+        .unwrap();
+        crate::sign_in(&conn, "clerk", "password1")
+            .unwrap()
+            .unwrap();
+        crate::change_own_password(&conn, "password1", "clerkpass1").unwrap();
+
+        let mut settings = load_app_settings(&conn).unwrap();
+        let before = settings.pricebook_usd_to_jmd_rate.clone();
+        settings.pricebook_usd_to_jmd_rate = "1".into();
+        let err = save_app_settings(&conn, &settings).unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<crate::AccessError>(),
+                Some(crate::AccessError::Denied(Permission::Admin))
+            ),
+            "{err:#}"
+        );
+        assert_eq!(
+            load_app_settings(&conn).unwrap().pricebook_usd_to_jmd_rate,
+            before
+        );
+    }
 }

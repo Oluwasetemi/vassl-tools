@@ -32,8 +32,9 @@ use vassl_tools_data::{
 };
 
 use actions::{
-    CheckForUpdates, NewRecord, OpenSearch, ShowAuditLog, ShowDashboard, ShowInventory,
-    ShowPricebook, ShowProjects, ShowQuotations, ShowSettings, ShowSuppliers,
+    CheckForUpdates, DismissOverlay, NewRecord, OpenSearch, ShowAuditLog, ShowDashboard,
+    ShowInventory, ShowPricebook, ShowProjects, ShowQuotations, ShowSettings, ShowSuppliers,
+    SubmitOverlay,
 };
 use forms::{
     text_input, LineItemForm, PriceForm, ProductForm, ProjectForm, QuotationForm, SaveState,
@@ -81,6 +82,20 @@ pub struct RootView {
     /// Holds focus in the workspace so window-level actions reach this view.
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
+}
+
+/// A form that can be open over the workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OpenForm {
+    Restore,
+    LineItem,
+    User,
+    Project,
+    Quotation,
+    Price,
+    Stock,
+    Product,
+    Supplier,
 }
 
 impl RootView {
@@ -385,6 +400,84 @@ impl RootView {
             .any(|form| form.open)
     }
 
+    /// The form drawn on top, if any. Forms are listed from the top of the stack down: the
+    /// restore confirmation and the line-item form can open over other screens' forms.
+    fn top_form(&self) -> Option<OpenForm> {
+        [
+            (OpenForm::Restore, &self.restore.state),
+            (OpenForm::LineItem, &self.line_item_form.state),
+            (OpenForm::User, &self.user_form.state),
+            (OpenForm::Project, &self.project_form.state),
+            (OpenForm::Quotation, &self.quotation_form.state),
+            (OpenForm::Price, &self.price_form.state),
+            (OpenForm::Stock, &self.stock_form.state),
+            (OpenForm::Product, &self.product_form.state),
+            (OpenForm::Supplier, &self.supplier_form.state),
+        ]
+        .into_iter()
+        .find_map(|(form, state)| state.open.then_some(form))
+    }
+
+    /// Escape: closes search or the top form without saving.
+    fn dismiss_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.open {
+            self.close_search(window, cx);
+            return;
+        }
+        let Some(form) = self.top_form() else {
+            if self.state.selected_section == Section::Settings {
+                self.close_settings(window, cx);
+            } else {
+                cx.propagate();
+            }
+            return;
+        };
+        match form {
+            OpenForm::Restore => {
+                self.restore.state.close();
+                self.restore.source = None;
+            }
+            OpenForm::LineItem => self.line_item_form.state.close(),
+            OpenForm::User => self.user_form.state.close(),
+            OpenForm::Project => self.project_form.state.close(),
+            OpenForm::Quotation => self.quotation_form.state.close(),
+            OpenForm::Price => self.price_form.state.close(),
+            OpenForm::Stock => self.stock_form.state.close(),
+            OpenForm::Product => self.product_form.state.close(),
+            OpenForm::Supplier => self.supplier_form.state.close(),
+        }
+        // The focused field went with the form; keep shortcuts working.
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Enter: saves the top form, as its main button would. The restore confirmation is left to
+    /// its button, since it replaces all data.
+    fn submit_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.open {
+            return;
+        }
+        let Some(form) = self.top_form() else {
+            cx.propagate();
+            return;
+        };
+        if self.save.is_saving() {
+            return;
+        }
+        match form {
+            OpenForm::Restore => return,
+            OpenForm::LineItem => self.submit_line_item_form(window, cx),
+            OpenForm::User => self.submit_user_form(window, cx),
+            OpenForm::Project => self.submit_project_form(window, cx),
+            OpenForm::Quotation => self.submit_quotation_form(window, cx),
+            OpenForm::Price => self.submit_price_form(window, cx),
+            OpenForm::Stock => self.submit_stock_form(window, cx),
+            OpenForm::Product => self.submit_product_form(window, cx),
+            OpenForm::Supplier => self.submit_supplier_form(window, cx),
+        }
+        cx.notify();
+    }
+
     /// Runs the current page's main button from the New Record shortcut.
     fn new_record(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let section = self.state.selected_section;
@@ -577,6 +670,12 @@ impl Render for RootView {
             .on_action(
                 cx.listener(|this, _: &ShowSettings, w, cx| this.show(Section::Settings, w, cx)),
             )
+            .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
+                this.dismiss_overlay(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SubmitOverlay, window, cx| {
+                this.submit_overlay(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &CheckForUpdates, window, cx| {
                 this.check_for_updates(true, window, cx);
             }))

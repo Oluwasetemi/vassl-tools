@@ -142,6 +142,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           cargo wix -p vassl-tools-desktop --no-build --nocapture --target x86_64-pc-windows-msvc --output dist\VASSL-windows-x86_64.msi
+          # The in-app updater installs this MSI and refuses it without a published checksum.
+          $hash = (Get-FileHash dist\VASSL-windows-x86_64.msi -Algorithm SHA256).Hash.ToLower()
+          "$hash  VASSL-windows-x86_64.msi" | Out-File -Encoding ascii -NoNewline dist\VASSL-windows-x86_64.msi.sha256
 
       - name: Zip for the updater
         shell: pwsh
@@ -162,6 +165,7 @@ jobs:
             dist/VASSL-windows-x86_64.zip
             dist/VASSL-windows-x86_64.zip.sha256
             dist/VASSL-windows-x86_64.msi
+            dist/VASSL-windows-x86_64.msi.sha256
 
   publish:
     name: Publish release

@@ -173,7 +173,15 @@ fn header(v: &ViewCtx<'_>, page: SettingsPage, cx: &mut Context<RootView>) -> im
                 .child(page.label()),
         )
         .child(div().flex_1())
-        .when(page.edits_defaults(), |this| {
+        .when(page.edits_defaults() && !v.user.is_admin, |this| {
+            this.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(theme.muted_strong)
+                    .child("Only administrators can change these defaults."),
+            )
+        })
+        .when(page.edits_defaults() && v.user.is_admin, |this| {
             this.child(
                 Button::new("settings-restore")
                     .ghost()

@@ -225,6 +225,11 @@ pub(crate) fn role(user: &AuthUser) -> &'static str {
 
 impl RootView {
     pub(crate) fn submit_settings_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.session.as_ref().is_some_and(|user| user.is_admin) {
+            self.settings_form.state.error =
+                Some("Only administrators can change workspace defaults.".into());
+            return;
+        }
         let settings = match self.settings_form.read(cx) {
             Ok(settings) => settings,
             Err(message) => {

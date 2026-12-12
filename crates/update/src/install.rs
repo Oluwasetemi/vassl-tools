@@ -135,9 +135,34 @@ fn verify_checksum(published: &str, actual: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Unpacks `archive`, verifies identity/version/signature, and puts it in place of `running_exe`.
-/// Returns the path to start again with.
-pub fn install(archive: &Path, running_exe: &Path, expected_version: &Version) -> Result<PathBuf> {
+/// What the app should do once an update is installed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Installed {
+    /// The new build is in place: start it from this path.
+    Restart(PathBuf),
+    /// Windows Installer is applying the update and starts the app again when it is done; quit
+    /// now so it can replace the program.
+    HandedOff,
+}
+
+/// Installs a downloaded update for `running_exe`.
+///
+/// A zip is unpacked, its identity, version and signature are checked, and it is swapped in
+/// place of the running app. An `.msi` is handed to Windows Installer, which asks for
+/// permission to change Program Files and keeps the install's uninstall and repair records
+/// correct.
+pub fn install(
+    archive: &Path,
+    running_exe: &Path,
+    expected_version: &Version,
+) -> Result<Installed> {
+    if archive
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"))
+    {
+        run_windows_installer(archive, running_exe)?;
+        return Ok(Installed::HandedOff);
+    }
     let staging = archive
         .parent()
         .context("The update has no folder")?
@@ -162,7 +187,36 @@ pub fn install(archive: &Path, running_exe: &Path, expected_version: &Version) -
     if restart.is_ok() {
         let _ = fs::remove_file(archive);
     }
-    restart
+    restart.map(Installed::Restart)
+}
+
+/// The command line that installs `msi` with a progress bar and no questions, then starts
+/// `exe` again if the install succeeded. It runs through `cmd /C` and first waits a few seconds
+/// so this process has quit and released its files.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_installer_command(msi: &Path, exe: &Path) -> String {
+    format!(
+        "/C ping -n 4 127.0.0.1 >nul & msiexec /i \"{}\" /passive /norestart && start \"\" \"{}\"",
+        msi.display(),
+        exe.display()
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn run_windows_installer(msi: &Path, running_exe: &Path) -> Result<()> {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("cmd")
+        .raw_arg(windows_installer_command(msi, running_exe))
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .context("Could not start Windows Installer")?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn run_windows_installer(_msi: &Path, _running_exe: &Path) -> Result<()> {
+    bail!("Windows installer updates can only be applied on Windows")
 }
 
 /// Swaps the `.app` bundle that holds `running_exe` for the one in `unpacked`.
@@ -437,6 +491,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn windows_installer_command_installs_quietly_then_restarts() {
+        let command = windows_installer_command(
+            Path::new(r"C:\Users\Ana\AppData\Local\VASSL\updates\0.2.0\VASSL-windows-x86_64.msi"),
+            Path::new(r"C:\Program Files\VASSL Tools\vassl-tools.exe"),
+        );
+        assert_eq!(
+            command,
+            r#"/C ping -n 4 127.0.0.1 >nul & msiexec /i "C:\Users\Ana\AppData\Local\VASSL\updates\0.2.0\VASSL-windows-x86_64.msi" /passive /norestart && start "" "C:\Program Files\VASSL Tools\vassl-tools.exe""#
+        );
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn an_msi_is_only_installed_on_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let msi = dir.path().join("VASSL-windows-x86_64.msi");
+        fs::write(&msi, b"not really an msi").unwrap();
+        let err = install(
+            &msi,
+            &dir.path().join("vassl-tools"),
+            &Version::new(0, 2, 0),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("only be applied on Windows"));
+        assert!(msi.exists(), "a refused installer is left alone");
+    }
+
+    #[test]
     fn checksum_accepts_sha256sum_lines_and_rejects_others() {
         let digest = Sha256::digest(b"hello");
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
@@ -495,7 +577,7 @@ mod tests {
         zip_tree(&build, &archive);
 
         let restart = install(&archive, &running, &Version::new(0, 2, 0)).unwrap();
-        assert_eq!(restart, installed);
+        assert_eq!(restart, Installed::Restart(installed.clone()));
         assert_eq!(fs::read_to_string(&running).unwrap(), "new");
         assert!(fs::symlink_metadata(installed.join("Contents/Current"))
             .unwrap()
