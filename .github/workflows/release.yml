@@ -41,7 +41,7 @@ jobs:
   macos:
     name: macOS (${{ matrix.arch }})
     needs: version-check
-    if: ${{ !startsWith(github.ref, 'refs/tags/') || needs.version-check.result == 'success' }}
+    if: ${{ !cancelled() && (!startsWith(github.ref, 'refs/tags/') || needs.version-check.result == 'success') }}
     runs-on: macos-15
     strategy:
       matrix:
@@ -123,7 +123,7 @@ jobs:
   windows:
     name: Windows (x86_64)
     needs: version-check
-    if: ${{ !startsWith(github.ref, 'refs/tags/') || needs.version-check.result == 'success' }}
+    if: ${{ !cancelled() && (!startsWith(github.ref, 'refs/tags/') || needs.version-check.result == 'success') }}
     runs-on: windows-latest
     env:
       WINDOWS_SIGNED: ${{ secrets.WINDOWS_CERT != '' }}

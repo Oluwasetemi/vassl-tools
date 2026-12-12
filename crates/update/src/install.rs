@@ -195,25 +195,54 @@ pub fn install(
     restart.map(Installed::Restart)
 }
 
-/// PowerShell helper that waits for the running app PID to exit, runs `msiexec` quietly,
-/// deletes the downloaded `.msi` on success (0 or 3010 reboot-required), and restarts the app.
-/// Paths and PID travel through environment variables so special characters or `%VAR%` sequences
-/// in Windows paths are never re-interpreted by a shell.
+/// PowerShell helper that waits for the running app PID to exit (aborting if it never exited
+/// so `msiexec` never races with a held database lock), runs `msiexec` quietly, deletes the
+/// downloaded `.msi` only on success (0 or 3010 reboot-required), and restarts the app even if the
+/// installer was cancelled or failed. Paths and PID travel through environment variables so special
+/// characters or `%VAR%` sequences in Windows paths are never re-interpreted by a shell.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const WINDOWS_INSTALLER_SCRIPT: &str = "\
 $pidVal = [int]$env:VASSL_UPDATE_PID; \
-if ($pidVal -gt 0) { Wait-Process -Id $pidVal -Timeout 30 -ErrorAction SilentlyContinue }; \
+if ($pidVal -gt 0) { \
+    Wait-Process -Id $pidVal -Timeout 30 -ErrorAction SilentlyContinue; \
+    if (Get-Process -Id $pidVal -ErrorAction SilentlyContinue) { exit 1 } \
+}; \
 $msi = $env:VASSL_UPDATE_MSI; \
 $exe = $env:VASSL_UPDATE_EXE; \
-$p = Start-Process -FilePath 'msiexec.exe' -ArgumentList ('/i \"' + $msi + '\" /passive /norestart') -Wait -PassThru; \
+$p = $null; \
+try { \
+    $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList ('/i \"' + $msi + '\" /passive /norestart') -Wait -PassThru \
+} catch { $p = $null }; \
 if ($p -and ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010)) { \
-    Remove-Item -LiteralPath $msi -Force -ErrorAction SilentlyContinue; \
-    if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe } \
-}";
+    Remove-Item -LiteralPath $msi -Force -ErrorAction SilentlyContinue \
+}; \
+if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe }";
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn powershell_executable(system_root: Option<&std::ffi::OsStr>) -> PathBuf {
+    match system_root.filter(|root| !root.is_empty()) {
+        Some(root) => PathBuf::from(root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe"),
+        None => PathBuf::from("powershell.exe"),
+    }
+}
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn windows_installer_command(msi: &Path, exe: &Path, pid: u32) -> std::process::Command {
-    let mut cmd = std::process::Command::new("powershell.exe");
+    windows_installer_command_with_root(msi, exe, pid, std::env::var_os("SystemRoot").as_deref())
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_installer_command_with_root(
+    msi: &Path,
+    exe: &Path,
+    pid: u32,
+    system_root: Option<&std::ffi::OsStr>,
+) -> std::process::Command {
+    let mut cmd = std::process::Command::new(powershell_executable(system_root));
     cmd.args([
         "-NoProfile",
         "-NonInteractive",
@@ -521,8 +550,25 @@ mod tests {
             r"C:\Users\Ana %TEMP% & Co\AppData\Local\VASSL\updates\0.2.0\VASSL-windows-x86_64.msi",
         );
         let exe = Path::new(r"C:\Program Files\VASSL Tools\vassl-tools.exe");
-        let cmd = windows_installer_command(msi, exe, 4242);
-        assert_eq!(cmd.get_program(), "powershell.exe");
+        let cmd = windows_installer_command_with_root(
+            msi,
+            exe,
+            4242,
+            Some(std::ffi::OsStr::new(r"C:\Windows")),
+        );
+        assert_eq!(
+            cmd.get_program(),
+            Path::new(r"C:\Windows")
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe")
+                .as_os_str()
+        );
+        assert_eq!(
+            powershell_executable(None),
+            PathBuf::from("powershell.exe")
+        );
         let args: Vec<_> = cmd
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -539,9 +585,18 @@ mod tests {
             ]
         );
         assert!(WINDOWS_INSTALLER_SCRIPT.contains("Wait-Process"));
+        assert!(WINDOWS_INSTALLER_SCRIPT.contains("Get-Process -Id $pidVal"));
+        assert!(WINDOWS_INSTALLER_SCRIPT.contains("try {"));
         assert!(WINDOWS_INSTALLER_SCRIPT.contains("msiexec.exe"));
         assert!(WINDOWS_INSTALLER_SCRIPT.contains("3010"));
         assert!(WINDOWS_INSTALLER_SCRIPT.contains("Remove-Item"));
+        // Restart runs after the exit-code check so declined UAC/failed installs still relaunch.
+        assert!(
+            WINDOWS_INSTALLER_SCRIPT.find("Remove-Item").unwrap()
+                < WINDOWS_INSTALLER_SCRIPT
+                    .find("Start-Process -FilePath $exe")
+                    .unwrap()
+        );
         let envs: std::collections::HashMap<_, _> = cmd
             .get_envs()
             .filter_map(|(k, v)| Some((k.to_os_string(), v?.to_os_string())))
