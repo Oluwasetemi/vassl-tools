@@ -5,6 +5,7 @@ members = [
     "crates/data",
     "crates/import",
     "crates/ui",
+    "crates/update",
     "crates/desktop",
 ]
 default-members = ["crates/desktop"]
@@ -30,8 +31,10 @@ chrono = { version = "0.4", features = ["serde"] }
 dirs = "5"
 futures-channel = "0.3"
 futures-executor = "0.3"
+futures-util = { version = "0.3", default-features = false }
 rand_core = { version = "0.6", features = ["getrandom"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -40,3 +43,4 @@ vassl-tools-core = { path = "crates/core" }
 vassl-tools-data = { path = "crates/data" }
 vassl-tools-import = { path = "crates/import" }
 vassl-tools-ui = { path = "crates/ui" }
+vassl-tools-update = { path = "crates/update" }

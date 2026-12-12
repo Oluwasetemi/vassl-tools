@@ -47,6 +47,7 @@ pub(crate) struct ViewCtx<'a> {
     pub supplier_sort_ascending: bool,
     /// A spreadsheet import is running.
     pub importing: bool,
+    pub updates: &'a crate::updates::UpdateStatus,
     pub audit_filter: &'a str,
     pub audit_filter_input: &'a gpui::Entity<InputState>,
     pub settings_form: &'a SettingsForm,

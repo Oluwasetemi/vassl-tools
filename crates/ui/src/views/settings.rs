@@ -20,6 +20,7 @@ use crate::{
     forms::{error_tag, grants_summary, user_role},
     settings_pages::{visible_nav, Control, SettingsPage},
     theme::Theme,
+    updates::{UpdateAction, UpdateStatus},
     RootView,
 };
 
@@ -405,6 +406,7 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
         // Expanded into account rows before drawing; see `expand_rows`.
         Control::Users => div().into_any_element(),
         Control::Version => value_text(theme, env!("CARGO_PKG_VERSION")),
+        Control::Updates => update_control(v, cx),
         Control::DataFile => value_text(
             theme,
             v.db_path
@@ -438,4 +440,36 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
             .on_click(cx.listener(|this, _, window, cx| this.import_spreadsheet(window, cx)))
             .into_any_element(),
     }
+}
+
+/// The update status, with the button for the next step when there is one.
+fn update_control(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement {
+    let busy = matches!(
+        v.updates,
+        UpdateStatus::Checking | UpdateStatus::Downloading { .. } | UpdateStatus::Installing
+    );
+    h_flex()
+        .gap_3()
+        .items_center()
+        .child(value_text(v.theme, v.updates.summary()))
+        .when(busy, |row| {
+            row.child(
+                Button::new("settings-update-busy")
+                    .ghost()
+                    .small()
+                    .loading(true),
+            )
+        })
+        .when_some(v.updates.action(), |row, (label, action)| {
+            let button = Button::new("settings-update").small().label(label);
+            let button = if action == UpdateAction::Check {
+                button.outline()
+            } else {
+                button.primary()
+            };
+            row.child(button.on_click(cx.listener(move |this, _, window, cx| {
+                this.run_update_action(action, window, cx);
+            })))
+        })
+        .into_any_element()
 }
