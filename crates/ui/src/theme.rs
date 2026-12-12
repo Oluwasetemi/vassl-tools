@@ -39,7 +39,7 @@ impl Theme {
             bright_yellow: hex(0xffc777),
             bright_blue: hex(0x89b4fa),
             cyan: hex(0x7dcfff),
-            sidebar_bg: rgba(0x10101073).into(),
+            sidebar_bg: rgba(0x101010c8).into(),
             main_bg: rgba(0x14141452).into(),
             surface: rgba(0x1a1a1abd).into(),
             surface_raised: rgba(0x222222d9).into(),

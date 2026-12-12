@@ -1,4 +1,8 @@
+use std::collections::HashSet;
+
 use vassl_tools_core::{AuthUser, Permission};
+
+use crate::nav::SidebarGroup;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Section {
@@ -84,6 +88,8 @@ pub struct AppState {
     /// Where closing Settings returns to.
     pub before_settings: Section,
     pub sidebar_collapsed: bool,
+    /// Sidebar headings whose rows are folded away.
+    pub folded_groups: HashSet<SidebarGroup>,
 }
 
 impl AppState {
@@ -110,6 +116,17 @@ impl AppState {
 
     pub fn toggle_sidebar(&mut self) {
         self.sidebar_collapsed = !self.sidebar_collapsed;
+    }
+
+    /// Folds `group` away, or opens it again.
+    pub fn toggle_group(&mut self, group: SidebarGroup) {
+        if !self.folded_groups.remove(&group) {
+            self.folded_groups.insert(group);
+        }
+    }
+
+    pub fn is_folded(&self, group: SidebarGroup) -> bool {
+        self.folded_groups.contains(&group)
     }
 }
 
@@ -162,6 +179,17 @@ mod tests {
         state.select(Section::Settings);
         state.select(Section::Settings);
         assert_eq!(state.before_settings, Section::Projects);
+    }
+
+    #[test]
+    fn sidebar_groups_fold_and_unfold() {
+        let mut state = AppState::new();
+        assert!(!state.is_folded(SidebarGroup::Catalog));
+        state.toggle_group(SidebarGroup::Catalog);
+        assert!(state.is_folded(SidebarGroup::Catalog));
+        assert!(!state.is_folded(SidebarGroup::Sales));
+        state.toggle_group(SidebarGroup::Catalog);
+        assert!(!state.is_folded(SidebarGroup::Catalog));
     }
 
     #[test]

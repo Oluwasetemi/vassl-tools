@@ -97,8 +97,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     let [search, search_alt, new, dashboard, inventory, quotations, pricebook, suppliers, projects, audit, settings] =
         SHORTCUTS.map(|shortcut| shortcut.keys);
     vec![
-        KeyBinding::new(search, OpenSearch, None),
+        // Bound last so it wins when a menu or hint shows the search shortcut.
         KeyBinding::new(search_alt, OpenSearch, None),
+        KeyBinding::new(search, OpenSearch, None),
         KeyBinding::new(new, NewRecord, None),
         KeyBinding::new(dashboard, ShowDashboard, None),
         KeyBinding::new(inventory, ShowInventory, None),

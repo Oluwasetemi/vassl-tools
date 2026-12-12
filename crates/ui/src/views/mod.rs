@@ -5,7 +5,10 @@ mod dashboard;
 mod detail;
 mod quotation;
 mod settings;
+mod sidebar;
 mod tables;
+
+pub(crate) use sidebar::render as sidebar;
 
 use gpui::{
     div, prelude::*, px, AnyElement, ClickEvent, Context, FontWeight, SharedString, Window,
@@ -16,20 +19,16 @@ use gpui_component::{
     h_flex,
     input::InputState,
     scroll::ScrollableElement as _,
-    sidebar::{
-        Sidebar, SidebarCollapsible, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuItem,
-        SidebarToggleButton,
-    },
     status_bar::StatusBar,
     tag::Tag,
-    v_flex, Disableable as _, Icon, IconName, Sizable as _,
+    v_flex, Disableable as _, Icon, IconName,
 };
 use vassl_tools_core::{AuthUser, Permission, ProjectStatus, QuotationStatus, StockLevel};
 
 use crate::{
-    app::{AppState, Section},
+    app::Section,
     components::MetricCard,
-    forms::{user_role, SaveState, SettingsForm},
+    forms::{SaveState, SettingsForm},
     theme::Theme,
     workspace::{DeleteTarget, Selection, Workspace},
     RootView,
@@ -81,140 +80,6 @@ pub(crate) fn primary_action(section: Section, user: &AuthUser) -> Option<&'stat
         Section::Home | Section::AuditLog | Section::Settings => None,
     }
     .filter(|_| section.is_visible_to(user))
-}
-
-pub(crate) fn sidebar(
-    theme: Theme,
-    state: &AppState,
-    user: &AuthUser,
-    cx: &mut Context<RootView>,
-) -> impl IntoElement {
-    let selected = state.selected_section;
-    let collapsed = state.sidebar_collapsed;
-    Sidebar::new("main-sidebar")
-        .w(px(250.))
-        .border_r_1()
-        .border_color(theme.border)
-        .bg(theme.sidebar_bg)
-        .collapsible(SidebarCollapsible::Icon)
-        .collapsed(collapsed)
-        .header(
-            SidebarHeader::new().child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(34.))
-                            .rounded(px(10.))
-                            .bg(theme.surface_raised)
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(theme.bright_white)
-                            .child("V"),
-                    )
-                    .when(!collapsed, |this| {
-                        this.child(
-                            v_flex()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(px(15.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.bright_white)
-                                        .child("VASSL Tools"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(theme.muted_strong)
-                                        .child("Security systems supply"),
-                                ),
-                        )
-                    })
-                    .child(div().flex_1())
-                    .child(
-                        SidebarToggleButton::new()
-                            .collapsed(collapsed)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.state.toggle_sidebar();
-                                cx.notify();
-                            })),
-                    ),
-            ),
-        )
-        .child(
-            SidebarMenu::new().children(Section::visible_to(user).map(|section| {
-                SidebarMenuItem::new(section.label())
-                    .icon(section_icon(section))
-                    .active(section == selected)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.open_section(section, window, cx);
-                    }))
-            })),
-        )
-        .footer(
-            SidebarFooter::new().child(
-                v_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap_2()
-                            .items_center()
-                            .child(Icon::new(IconName::CircleUser).size(px(15.)))
-                            .when(!collapsed, |this| {
-                                this.child(
-                                    v_flex()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .text_color(theme.bright_white)
-                                                .child(user.username.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.))
-                                                .text_color(theme.muted)
-                                                .child(user_role(user)),
-                                        ),
-                                )
-                            }),
-                    )
-                    .when(!collapsed, |this| {
-                        this.child(
-                            h_flex()
-                                .gap_1()
-                                .child(
-                                    Button::new("change-password")
-                                        .ghost()
-                                        .small()
-                                        .label("Password")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_password_change(window, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("sign-out")
-                                        .ghost()
-                                        .small()
-                                        .icon(IconName::ArrowLeft)
-                                        .label("Sign out")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.sign_out(window, cx);
-                                        })),
-                                ),
-                        )
-                    }),
-            ),
-        )
 }
 
 pub(crate) fn settings_screen(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement {
