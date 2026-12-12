@@ -4,6 +4,7 @@ use gpui_component::{
     input::{Input, InputState},
     select::Select,
 };
+use vassl_tools_core::Validate as _;
 use vassl_tools_core::{NewPriceEntry, PriceEntry};
 use vassl_tools_data::{
     create_price_entry, delete_price_entry, list_price_entries, update_price_entry,
@@ -85,20 +86,8 @@ impl PriceForm {
         let quantity = number(&self.quantity, "Quantity", cx)?;
         let cost_price_usd = number(&self.cost, "Cost price", cx)?;
         let markup_percent = number(&self.markup, "Markup", cx)?;
-        if quantity <= 0.0 {
-            return Err("Quantity must be greater than 0.".into());
-        }
-        if cost_price_usd < 0.0 {
-            return Err("Cost price cannot be negative.".into());
-        }
-        if markup_percent <= 0.0 {
-            return Err("Markup must be greater than 0.".into());
-        }
         let effective_date = value(&self.effective_date, cx);
-        if chrono::NaiveDate::parse_from_str(&effective_date, "%Y-%m-%d").is_err() {
-            return Err("Effective date must look like 2026-12-31.".into());
-        }
-        Ok(NewPriceEntry {
+        let entry = NewPriceEntry {
             product_id,
             quantity,
             cost_price_usd,
@@ -106,7 +95,9 @@ impl PriceForm {
             effective_date,
             notes: optional(&self.notes, cx),
             currency: optional(&self.currency, cx).unwrap_or_else(|| "USD".into()),
-        })
+        };
+        entry.validate().map_err(|err| err.to_string())?;
+        Ok(entry)
     }
 
     pub fn render(&self, theme: Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {

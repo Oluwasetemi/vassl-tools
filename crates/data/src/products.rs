@@ -1,5 +1,6 @@
 use anyhow::Result;
 use rusqlite::{params, Connection};
+use vassl_tools_core::Validate as _;
 use vassl_tools_core::{NewProduct, Permission, Product};
 
 use crate::{audit::log_audit, session, unique_violation, write};
@@ -19,6 +20,7 @@ pub fn list_products(conn: &Connection) -> Result<Vec<Product>> {
 pub fn create_product(conn: &Connection, product: NewProduct) -> Result<Product> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Inventory])?;
+        product.validate()?;
         let created_at = chrono::Utc::now().to_rfc3339();
         conn.execute(
             "INSERT INTO products \
@@ -64,6 +66,7 @@ pub fn create_product(conn: &Connection, product: NewProduct) -> Result<Product>
 pub fn update_product(conn: &Connection, id: i64, product: NewProduct) -> Result<Product> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Inventory])?;
+        product.validate()?;
         let old = get_product(conn, id)?;
         conn.execute(
             "UPDATE products SET sku = ?1, name = ?2, category = ?3, unit = ?4, \

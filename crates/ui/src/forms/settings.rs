@@ -180,29 +180,7 @@ impl SettingsForm {
 
     fn read(&self, cx: &App) -> Result<AppSettings, String> {
         let settings = self.current(cx);
-        let positive = |text: &str| text.parse::<f64>().is_ok_and(|v| v > 0.0);
-        let non_negative = |text: &str| text.parse::<f64>().is_ok_and(|v| v >= 0.0);
-        if settings.pricebook_currency.is_empty() {
-            return Err("Enter a currency.".into());
-        }
-        if !positive(&settings.pricebook_usd_to_jmd_rate) {
-            return Err("The exchange rate must be a number greater than 0.".into());
-        }
-        if !non_negative(&settings.pricebook_default_margin)
-            || !non_negative(&settings.quotations_tax_rate)
-        {
-            return Err("Margin and GCT must be numbers of 0 or more.".into());
-        }
-        if !settings
-            .quotations_validity_days
-            .parse::<i64>()
-            .is_ok_and(|days| days > 0)
-        {
-            return Err("Validity must be a whole number of days.".into());
-        }
-        if settings.quotations_prefix.is_empty() {
-            return Err("Enter a quotation number prefix.".into());
-        }
+        settings.validate().map_err(|err| err.to_string())?;
         Ok(settings)
     }
 }

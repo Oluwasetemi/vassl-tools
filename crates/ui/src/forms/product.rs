@@ -5,6 +5,7 @@ use gpui_component::{
     input::{Input, InputState},
     select::Select,
 };
+use vassl_tools_core::Validate as _;
 use vassl_tools_core::{derive_sku, NewProduct, Product};
 use vassl_tools_data::{create_product, delete_product, list_price_entries, update_product};
 
@@ -139,9 +140,6 @@ impl ProductForm {
         }
         let min_stock_level = number(&self.min_stock, "Minimum stock", cx)?;
         let duty_percent = number(&self.duty, "Duty percent", cx)?;
-        if min_stock_level < 0.0 || duty_percent < 0.0 {
-            return Err("Minimum stock and duty cannot be negative.".into());
-        }
         let description = value(&self.description, cx);
         let sku = optional(&self.sku, cx).unwrap_or_else(|| {
             derive_sku(
@@ -151,7 +149,7 @@ impl ProductForm {
                 &value(&self.part, cx),
             )
         });
-        Ok(NewProduct {
+        let product = NewProduct {
             sku,
             name,
             category: optional(&self.category, cx),
@@ -165,7 +163,9 @@ impl ProductForm {
             duty_percent,
             end_of_life: self.end_of_life,
             replacement: optional(&self.replacement, cx),
-        })
+        };
+        product.validate().map_err(|err| err.to_string())?;
+        Ok(product)
     }
 
     pub fn render(&self, theme: Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {

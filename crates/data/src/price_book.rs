@@ -1,5 +1,6 @@
 use anyhow::Result;
 use rusqlite::{params, Connection};
+use vassl_tools_core::Validate as _;
 use vassl_tools_core::{duty_cost, selling_price, NewPriceEntry, Permission, PriceEntry};
 
 use crate::{audit::log_audit, session, write};
@@ -66,6 +67,7 @@ fn product_duty(conn: &Connection, entry: &NewPriceEntry) -> Result<f64> {
 pub fn create_price_entry(conn: &Connection, entry: NewPriceEntry) -> Result<PriceEntry> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Pricebook])?;
+        entry.validate()?;
         let duty = product_duty(conn, &entry)?;
         let selling = selling_price(entry.cost_price_usd, duty, entry.markup_percent)?;
         conn.execute(
@@ -101,6 +103,7 @@ pub fn create_price_entry(conn: &Connection, entry: NewPriceEntry) -> Result<Pri
 pub fn update_price_entry(conn: &Connection, id: i64, entry: NewPriceEntry) -> Result<PriceEntry> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Pricebook, Permission::PriceEdit])?;
+        entry.validate()?;
         let old = get_price_entry(conn, id)?;
         let duty = product_duty(conn, &entry)?;
         let selling = selling_price(entry.cost_price_usd, duty, entry.markup_percent)?;

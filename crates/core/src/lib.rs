@@ -6,7 +6,9 @@ pub mod product;
 pub mod project;
 pub mod quotation;
 pub mod search;
+pub mod settings;
 pub mod supplier;
+pub mod validate;
 
 pub use audit::{AuditEntry, FieldChange};
 pub use auth::{AccountStatus, AuthUser, Permission, Permissions};
@@ -21,4 +23,6 @@ pub use quotation::{
     Quotation, QuotationItem, QuotationStatus, QuotationTotals, DEPOSIT_SHARE,
 };
 pub use search::{search, SearchHit, SearchSources, SearchTarget, MAX_SEARCH_HITS};
+pub use settings::AppSettings;
 pub use supplier::{NewSupplier, Supplier};
+pub use validate::{is_iso_date, InputError, Validate};

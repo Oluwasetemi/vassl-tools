@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use vassl_tools_core::Validate as _;
 
 use anyhow::{bail, Result};
 use rusqlite::{params, Connection};
@@ -29,6 +30,7 @@ fn acquisition_type_from_str(value: &str) -> AcquisitionType {
 pub fn create_stock_entry(conn: &Connection, entry: NewStockEntry) -> Result<StockEntry> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Inventory])?;
+        entry.validate()?;
         if !entry.quantity.is_finite() || entry.quantity == 0.0 {
             bail!("Enter a quantity other than 0.");
         }

@@ -1,5 +1,6 @@
 use anyhow::Result;
 use rusqlite::{params, Connection};
+use vassl_tools_core::Validate as _;
 use vassl_tools_core::{NewSupplier, Permission, Supplier};
 
 use crate::{audit::log_audit, session, write};
@@ -31,6 +32,7 @@ pub fn list_suppliers(conn: &Connection) -> Result<Vec<Supplier>> {
 pub fn create_supplier(conn: &Connection, supplier: NewSupplier) -> Result<Supplier> {
     write(conn, |conn| {
         session::require(conn, &[])?;
+        supplier.validate()?;
         let created_at = chrono::Utc::now().to_rfc3339();
         conn.execute(
             "INSERT INTO suppliers (name, contact_person, email, phone, address, notes, created_at) \
@@ -63,6 +65,7 @@ pub fn create_supplier(conn: &Connection, supplier: NewSupplier) -> Result<Suppl
 pub fn update_supplier(conn: &Connection, id: i64, supplier: NewSupplier) -> Result<Supplier> {
     write(conn, |conn| {
         session::require(conn, &[])?;
+        supplier.validate()?;
         let old = get_supplier(conn, id)?;
         conn.execute(
             "UPDATE suppliers SET name = ?1, contact_person = ?2, email = ?3, phone = ?4, \

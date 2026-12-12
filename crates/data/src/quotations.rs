@@ -1,5 +1,6 @@
 use anyhow::{Context as _, Result};
 use rusqlite::{params, Connection};
+use vassl_tools_core::Validate as _;
 use vassl_tools_core::{
     NewQuotation, NewQuotationItem, Permission, Quotation, QuotationItem, QuotationStatus,
 };
@@ -42,6 +43,7 @@ pub(crate) fn list_quotations_for_project(
 pub fn create_quotation(conn: &Connection, quote: NewQuotation) -> Result<Quotation> {
     write(conn, |conn| {
         let author = session::require(conn, &[Permission::Quotations])?;
+        quote.validate()?;
         let now = chrono::Utc::now().to_rfc3339();
         conn.execute(
             "INSERT INTO quotations (project_id, reference_number, status, notes, quotation_date, \
@@ -84,6 +86,7 @@ pub fn create_quotation(conn: &Connection, quote: NewQuotation) -> Result<Quotat
 pub fn update_quotation(conn: &Connection, id: i64, quote: NewQuotation) -> Result<Quotation> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Quotations])?;
+        quote.validate()?;
         let old = get_quotation(conn, id)?;
         let now = chrono::Utc::now().to_rfc3339();
         conn.execute(
@@ -302,6 +305,7 @@ fn touch(conn: &Connection, quotation_id: i64) -> Result<()> {
 pub fn add_quotation_item(conn: &Connection, item: NewQuotationItem) -> Result<QuotationItem> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Quotations])?;
+        item.validate()?;
         let quotation = get_quotation(conn, item.quotation_id)?;
         conn.execute(
             &format!(
@@ -343,6 +347,7 @@ pub fn update_quotation_item(
 ) -> Result<QuotationItem> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Quotations])?;
+        item.validate()?;
         let old = get_quotation_item(conn, id)?;
         let quotation = get_quotation(conn, old.quotation_id)?;
         conn.execute(
@@ -515,6 +520,20 @@ mod tests {
         create_quotation(&conn, quote(&conn, format!("VASSL-{year}-{}", u32::MAX))).unwrap();
         let err = next_quotation_reference(&conn).unwrap_err();
         assert!(err.to_string().contains("overflowed"), "{err:#}");
+    }
+
+    #[test]
+    fn invalid_records_are_refused_without_a_form() {
+        let conn = signed_in();
+        let mut bad_quote = quote(&conn, "R-9".into());
+        bad_quote.exchange_rate_jmd = f64::INFINITY;
+        let err = create_quotation(&conn, bad_quote).unwrap_err();
+        assert_eq!(err.to_string(), "Exchange rate must be greater than 0.");
+
+        let q = create_quotation(&conn, quote(&conn, "R-10".into())).unwrap();
+        let err = add_quotation_item(&conn, line(q.id, None, 0.0)).unwrap_err();
+        assert_eq!(err.to_string(), "Quantity must be a number greater than 0.");
+        assert!(list_quotation_items(&conn, q.id).unwrap().is_empty());
     }
 
     #[test]

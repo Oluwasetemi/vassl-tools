@@ -1,35 +1,11 @@
 use anyhow::Result;
 use rusqlite::Connection;
-use serde::{Deserialize, Serialize};
 
 use vassl_tools_core::Permission;
 
 use crate::{audit::log_audit, get_setting, session, set_setting, write};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AppSettings {
-    pub pricebook_currency: String,
-    pub pricebook_usd_to_jmd_rate: String,
-    pub pricebook_default_margin: String,
-    pub quotations_prefix: String,
-    pub quotations_tax_rate: String,
-    pub quotations_notes_template: String,
-    pub quotations_validity_days: String,
-}
-
-impl Default for AppSettings {
-    fn default() -> Self {
-        Self {
-            pricebook_currency: "USD".into(),
-            pricebook_usd_to_jmd_rate: "157.50".into(),
-            pricebook_default_margin: "30".into(),
-            quotations_prefix: "VASSL".into(),
-            quotations_tax_rate: "15.0".into(),
-            quotations_notes_template: String::new(),
-            quotations_validity_days: "30".into(),
-        }
-    }
-}
+pub use vassl_tools_core::AppSettings;
 
 pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
     let defaults = AppSettings::default();
@@ -56,6 +32,7 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
 pub fn save_app_settings(conn: &Connection, settings: &AppSettings) -> Result<()> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Admin])?;
+        settings.validate()?;
         let old = load_app_settings(conn)?;
         save_all(conn, settings)?;
         log_audit(conn, "settings", 0, "update", Some(&old), Some(settings))?;
