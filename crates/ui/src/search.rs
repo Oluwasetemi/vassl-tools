@@ -160,7 +160,7 @@ impl RootView {
             .flex()
             .justify_center()
             .pt(px(96.))
-            .bg(gpui::rgba(0x00000080))
+            .bg(gpui::rgba(0x00000099))
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.close_search(window, cx)),
@@ -175,7 +175,7 @@ impl RootView {
                     .rounded(px(16.))
                     .border_1()
                     .border_color(theme.border)
-                    .bg(theme.surface_raised)
+                    .bg(theme.modal_bg)
                     .shadow_lg()
                     // Clicks inside the palette must not reach the backdrop.
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())

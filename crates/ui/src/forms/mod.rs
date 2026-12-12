@@ -244,25 +244,28 @@ pub(crate) fn form_overlay(
         .flex()
         .items_center()
         .justify_center()
-        .bg(gpui::rgba(0x00000080))
+        .bg(gpui::rgba(0x00000099))
         .child(
             v_flex()
                 .w(px(frame.width))
-                .max_h(relative(0.9))
-                .overflow_y_scrollbar()
+                .max_w(relative(0.92))
+                .max_h(relative(0.88))
                 .gap_4()
                 .p(px(20.))
                 .rounded(px(18.))
                 .border_1()
                 .border_color(theme.border)
-                .bg(theme.surface_raised)
+                .bg(theme.modal_bg)
+                .shadow_lg()
                 .child(
                     h_flex()
+                        .flex_none()
                         .items_start()
                         .gap_3()
                         .child(
                             v_flex()
                                 .flex_1()
+                                .min_w_0()
                                 .gap_1()
                                 .child(
                                     div()
@@ -279,18 +282,31 @@ pub(crate) fn form_overlay(
                                 ),
                         )
                         .child(
-                            Button::new(SharedString::from(format!("{}-close", frame.id)))
-                                .ghost()
-                                .label("Close")
-                                .on_click(move |event, window, cx| close(event, window, cx)),
+                            div().flex_none().child(
+                                Button::new(SharedString::from(format!("{}-close", frame.id)))
+                                    .ghost()
+                                    .label("Close")
+                                    .on_click(move |event, window, cx| close(event, window, cx)),
+                            ),
                         ),
                 )
-                .child(body)
+                .child(
+                    v_flex().flex_1().overflow_hidden().child(
+                        div().flex_1().overflow_hidden().child(
+                            v_flex()
+                                .size_full()
+                                .overflow_y_scrollbar()
+                                .pr(px(4.))
+                                .child(body),
+                        ),
+                    ),
+                )
                 .when_some(form.error.clone(), |this, error| {
-                    this.child(error_tag(error))
+                    this.child(div().flex_none().child(error_tag(error)))
                 })
                 .child(
                     h_flex()
+                        .flex_none()
                         .justify_end()
                         .gap_2()
                         .child(
