@@ -22,8 +22,8 @@ pub use theme::Theme;
 use anyhow::{anyhow, Result};
 use gpui::{div, prelude::*, px, Context, Entity, FocusHandle, FontWeight, Subscription, Window};
 use gpui_component::{
-    h_flex, input::InputState, notification::Notification, v_flex, Icon, IconName,
-    Root as ComponentRoot, WindowExt as _,
+    h_flex, input::InputState, notification::Notification, v_flex, FocusTrapElement as _, Icon,
+    IconName, Root as ComponentRoot, WindowExt as _,
 };
 use vassl_tools_core::AuthUser;
 use vassl_tools_data::{
@@ -83,6 +83,10 @@ pub struct RootView {
     search: GlobalSearch,
     /// Holds focus in the workspace so window-level actions reach this view.
     focus_handle: FocusHandle,
+    /// Keeps Tab and Shift-Tab cycling inside an open form or search.
+    overlay_trap: FocusHandle,
+    /// Rows shown per table, raised by each table's "Show more" button.
+    table_limits: std::collections::HashMap<Section, usize>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -164,6 +168,8 @@ impl RootView {
             updates: updates::Updates::new(),
             search: GlobalSearch::new(window, cx),
             focus_handle: cx.focus_handle(),
+            overlay_trap: cx.focus_handle(),
+            table_limits: std::collections::HashMap::new(),
             _subscriptions: subscriptions,
         };
 
@@ -626,6 +632,7 @@ impl Render for RootView {
             db_path: self.db_path.as_deref(),
             save: self.save,
             compact: window.viewport_size().width < px(1180.),
+            table_limits: &self.table_limits,
         };
         let save = self.save;
         // Settings takes over the whole window, with its own navigation, like a preferences sheet.
@@ -721,7 +728,15 @@ impl Render for RootView {
                     .bg(theme.main_bg)
                     .children(sidebar)
                     .child(main)
-                    .children(overlays)
+                    .when(!overlays.is_empty(), |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .children(overlays)
+                                .focus_trap("overlay-trap", &self.overlay_trap),
+                        )
+                    })
                     .when_some(
                         ComponentRoot::render_notification_layer(window, cx),
                         |this, layer| this.child(layer),
