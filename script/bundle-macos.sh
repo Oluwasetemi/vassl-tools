@@ -2,41 +2,64 @@
 # Wraps a release build of the desktop app in a macOS .app bundle, then packs it as the zip
 # the in-app updater installs from and the DMG people install by hand.
 #
-#   script/bundle-macos.sh [target-triple] [asset-suffix]
+#   script/bundle-macos.sh [target-triple] [asset-suffix] [--app-only|--package-only]
 #
 # With no target it bundles the host build (target/release). The asset suffix names the
 # outputs, e.g. `arm64` gives dist/VASSL-macos-arm64.{zip,dmg,zip.sha256}.
-# Set SIGN_IDENTITY to sign with hardened runtime; notarising is left to the release workflow.
+# Set SIGN_IDENTITY to sign with hardened runtime; notarising runs between --app-only and
+# --package-only in the release workflow so the updater zip receives the stapled app too.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-TARGET="${1:-}"
-SUFFIX="${2:-$(uname -m)}"
+TARGET=""
+SUFFIX=""
+PHASE="all"
+for arg in "$@"; do
+  case "$arg" in
+    --app-only) PHASE="app" ;;
+    --package-only) PHASE="package" ;;
+    *)
+      if [[ -z "$TARGET" ]]; then
+        TARGET="$arg"
+      elif [[ -z "$SUFFIX" ]]; then
+        SUFFIX="$arg"
+      else
+        echo "Unexpected argument: $arg" >&2
+        exit 1
+      fi
+      ;;
+  esac
+done
+SUFFIX="${SUFFIX:-$(uname -m)}"
+
 APP_NAME="VASSL Tools"
 BIN_NAME="vassl-tools"
 BUNDLE_ID="dev.oluwasetemi.vassl-tools"
 
-if [[ -n "$TARGET" ]]; then
-  BIN="target/$TARGET/release/$BIN_NAME"
-else
-  BIN="target/release/$BIN_NAME"
-fi
-[[ -x "$BIN" ]] || { echo "No release binary at $BIN; build it first" >&2; exit 1; }
-
 VERSION="$(cargo metadata --no-deps --format-version 1 \
   | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="vassl-tools-desktop"))')"
-# CFBundleVersion must be numbers and dots; keep the pre-release tag in the short version only.
+# Apple requires numeric dot-separated integers in CFBundleShortVersionString and CFBundleVersion;
+# keep the full SemVer string in VASSLFullVersion for updater checks.
 BUILD_VERSION="${VERSION%%-*}"
 
 DIST="dist"
 APP="$DIST/$APP_NAME.app"
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/$BIN_NAME"
-cp crates/desktop/assets/icons/vassl-tools.icns "$APP/Contents/Resources/vassl-tools.icns"
 
-cat > "$APP/Contents/Info.plist" <<PLIST
+if [[ "$PHASE" == "all" || "$PHASE" == "app" ]]; then
+  if [[ -n "$TARGET" ]]; then
+    BIN="target/$TARGET/release/$BIN_NAME"
+  else
+    BIN="target/release/$BIN_NAME"
+  fi
+  [[ -x "$BIN" ]] || { echo "No release binary at $BIN; build it first" >&2; exit 1; }
+
+  rm -rf "$APP"
+  mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+  cp "$BIN" "$APP/Contents/MacOS/$BIN_NAME"
+  cp crates/desktop/assets/icons/vassl-tools.icns "$APP/Contents/Resources/vassl-tools.icns"
+
+  cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -49,8 +72,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>$APP_NAME</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleShortVersionString</key><string>$BUILD_VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD_VERSION</string>
+  <key>VASSLFullVersion</key><string>$VERSION</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.business</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
@@ -58,30 +82,35 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-plutil -lint "$APP/Contents/Info.plist" >/dev/null
+  plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
-if [[ -n "${SIGN_IDENTITY:-}" ]]; then
-  codesign --force --timestamp --options runtime \
-    --entitlements crates/desktop/entitlements.plist \
-    --sign "$SIGN_IDENTITY" "$APP"
+  if [[ -n "${SIGN_IDENTITY:-}" ]]; then
+    codesign --force --timestamp --options runtime \
+      --entitlements crates/desktop/entitlements.plist \
+      --sign "$SIGN_IDENTITY" "$APP"
+  fi
 fi
 
-ZIP="$DIST/VASSL-macos-$SUFFIX.zip"
-DMG="$DIST/VASSL-macos-$SUFFIX.dmg"
-rm -f "$ZIP" "$DMG"
-# ditto keeps symlinks and extended attributes, which a signed bundle needs.
-ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
-(cd "$DIST" && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
+if [[ "$PHASE" == "all" || "$PHASE" == "package" ]]; then
+  [[ -d "$APP" ]] || { echo "No app bundle at $APP; run with --app-only first" >&2; exit 1; }
 
-STAGING="$(mktemp -d)"
-cp -R "$APP" "$STAGING/"
-ln -s /Applications "$STAGING/Applications"
-for attempt in 1 2 3; do
-  hdiutil create -volname "$APP_NAME" -srcfolder "$STAGING" -ov -format UDZO "$DMG" >/dev/null && break
-  echo "hdiutil attempt $attempt failed; retrying" >&2
-  sleep 5
-done
-rm -rf "$STAGING"
+  ZIP="$DIST/VASSL-macos-$SUFFIX.zip"
+  DMG="$DIST/VASSL-macos-$SUFFIX.dmg"
+  rm -f "$ZIP" "$DMG"
+  # ditto keeps symlinks and extended attributes, which a signed bundle needs.
+  ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
+  (cd "$DIST" && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
 
-echo "Bundled $APP_NAME $VERSION:"
-ls -lh "$ZIP" "$ZIP.sha256" "$DMG"
+  STAGING="$(mktemp -d)"
+  cp -R "$APP" "$STAGING/"
+  ln -s /Applications "$STAGING/Applications"
+  for attempt in 1 2 3; do
+    hdiutil create -volname "$APP_NAME" -srcfolder "$STAGING" -ov -format UDZO "$DMG" >/dev/null && break
+    echo "hdiutil attempt $attempt failed; retrying" >&2
+    sleep 5
+  done
+  rm -rf "$STAGING"
+
+  echo "Bundled $APP_NAME $VERSION:"
+  ls -lh "$ZIP" "$ZIP.sha256" "$DMG"
+fi

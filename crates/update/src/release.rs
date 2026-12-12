@@ -31,8 +31,8 @@ pub struct Update {
     pub asset_name: String,
     pub download_url: String,
     pub size: u64,
-    /// Where the archive's SHA-256 checksum is published, when the release has one.
-    pub checksum_url: Option<String>,
+    /// Where the archive's SHA-256 checksum is published; required before any install.
+    pub checksum_url: String,
     /// The release notes, as written on GitHub.
     pub notes: String,
     pub page_url: Option<String>,
@@ -67,11 +67,13 @@ pub fn check(feed: &str, current: &Version) -> Result<Option<Update>> {
     Ok(select_update(&releases, current, asset))
 }
 
-/// The newest release that is newer than `current`, on its channel, and has `asset`.
+/// The newest release that is newer than `current`, on its channel, and has both `asset` and
+/// its `.sha256` checksum asset.
 ///
 /// Stable builds only move to stable releases. A pre-release build (`1.2.0-beta.3`) also takes
 /// pre-releases of its own kind (`beta`), and any newer stable release.
 pub fn select_update(releases: &[Release], current: &Version, asset: &str) -> Option<Update> {
+    let checksum_name = format!("{asset}.sha256");
     releases
         .iter()
         .filter(|release| !release.draft)
@@ -79,25 +81,19 @@ pub fn select_update(releases: &[Release], current: &Version, asset: &str) -> Op
             let tag = release.tag_name.trim_start_matches('v');
             let version = Version::parse(tag).ok()?;
             let file = release.assets.iter().find(|a| a.name == asset)?;
+            let checksum = release.assets.iter().find(|a| a.name == checksum_name)?;
             (version > *current && on_channel(current, &version))
-                .then_some((version, release, file))
+                .then_some((version, release, file, checksum))
         })
         .max_by(|(a, ..), (b, ..)| a.cmp(b))
-        .map(|(version, release, file)| {
-            let checksum_name = format!("{asset}.sha256");
-            Update {
-                version,
-                asset_name: file.name.clone(),
-                download_url: file.browser_download_url.clone(),
-                size: file.size,
-                checksum_url: release
-                    .assets
-                    .iter()
-                    .find(|a| a.name == checksum_name)
-                    .map(|a| a.browser_download_url.clone()),
-                notes: release.body.clone().unwrap_or_default(),
-                page_url: release.html_url.clone(),
-            }
+        .map(|(version, release, file, checksum)| Update {
+            version,
+            asset_name: file.name.clone(),
+            download_url: file.browser_download_url.clone(),
+            size: file.size,
+            checksum_url: checksum.browser_download_url.clone(),
+            notes: release.body.clone().unwrap_or_default(),
+            page_url: release.html_url.clone(),
         })
 }
 
@@ -138,42 +134,49 @@ mod tests {
         Version::parse(text).unwrap()
     }
 
+    fn with_checksum(tag: &str) -> Release {
+        release(tag, &[ASSET, "VASSL-macos-arm64.zip.sha256"])
+    }
+
     #[test]
     fn picks_the_newest_release_with_this_platforms_archive() {
         let releases = [
-            release("v0.2.0", &[ASSET]),
-            release("v0.4.0", &["VASSL-windows-x86_64.zip"]),
-            release("v0.3.0", &[ASSET, "VASSL-macos-arm64.zip.sha256"]),
+            with_checksum("v0.2.0"),
+            release(
+                "v0.4.0",
+                &[
+                    "VASSL-windows-x86_64.zip",
+                    "VASSL-windows-x86_64.zip.sha256",
+                ],
+            ),
+            with_checksum("v0.3.0"),
         ];
         let update = select_update(&releases, &v("0.1.0"), ASSET).unwrap();
         assert_eq!(update.version, v("0.3.0"));
         assert_eq!(update.notes, "Notes for v0.3.0");
         assert_eq!(
-            update.checksum_url.as_deref(),
-            Some("https://example.test/v0.3.0/VASSL-macos-arm64.zip.sha256")
+            update.checksum_url,
+            "https://example.test/v0.3.0/VASSL-macos-arm64.zip.sha256"
         );
     }
 
     #[test]
     fn nothing_when_already_current() {
-        let releases = [release("v0.1.0", &[ASSET]), release("v0.0.9", &[ASSET])];
+        let releases = [with_checksum("v0.1.0"), with_checksum("v0.0.9")];
         assert_eq!(select_update(&releases, &v("0.1.0"), ASSET), None);
     }
 
     #[test]
     fn skips_drafts_and_unparsable_tags() {
-        let mut draft = release("v9.0.0", &[ASSET]);
+        let mut draft = with_checksum("v9.0.0");
         draft.draft = true;
-        let releases = [draft, release("nightly", &[ASSET])];
+        let releases = [draft, with_checksum("nightly")];
         assert_eq!(select_update(&releases, &v("0.1.0"), ASSET), None);
     }
 
     #[test]
     fn stable_builds_ignore_pre_releases() {
-        let releases = [
-            release("v0.3.0-beta.1", &[ASSET]),
-            release("v0.2.0", &[ASSET]),
-        ];
+        let releases = [with_checksum("v0.3.0-beta.1"), with_checksum("v0.2.0")];
         let update = select_update(&releases, &v("0.1.0"), ASSET).unwrap();
         assert_eq!(update.version, v("0.2.0"));
     }
@@ -181,18 +184,15 @@ mod tests {
     #[test]
     fn pre_release_builds_follow_their_channel_and_stable() {
         let releases = [
-            release("v0.3.0-alpha.1", &[ASSET]),
-            release("v0.2.0-beta.4", &[ASSET]),
+            with_checksum("v0.3.0-alpha.1"),
+            with_checksum("v0.2.0-beta.4"),
         ];
         let current = v("0.2.0-beta.2");
         assert_eq!(
             select_update(&releases, &current, ASSET).unwrap().version,
             v("0.2.0-beta.4")
         );
-        let with_stable = [
-            release("v0.2.0", &[ASSET]),
-            release("v0.2.0-beta.4", &[ASSET]),
-        ];
+        let with_stable = [with_checksum("v0.2.0"), with_checksum("v0.2.0-beta.4")];
         assert_eq!(
             select_update(&with_stable, &current, ASSET)
                 .unwrap()
@@ -202,10 +202,24 @@ mod tests {
     }
 
     #[test]
+    fn ignores_releases_without_a_checksum_asset_including_legacy_v1() {
+        // Real predecessor release shape (v1.0.0) ships platform zips without .sha256 assets.
+        let legacy_json = r#"[{"tag_name":"v1.0.0","draft":false,"prerelease":false,"body":null,
+            "assets":[{"name":"VASSL-macos-arm64.zip","browser_download_url":"https://x/a.zip",
+            "size":11034992,"content_type":"application/zip"}]}]"#;
+        let releases: Vec<Release> = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(select_update(&releases, &v("0.1.0"), ASSET), None);
+    }
+
+    #[test]
     fn reads_githubs_release_json() {
         let json = r#"[{"tag_name":"v1.0.0","draft":false,"prerelease":false,"body":null,
-            "assets":[{"name":"VASSL-macos-arm64.zip","browser_download_url":"https://x/a.zip",
-            "size":42,"content_type":"application/zip"}]}]"#;
+            "assets":[
+                {"name":"VASSL-macos-arm64.zip","browser_download_url":"https://x/a.zip",
+                 "size":42,"content_type":"application/zip"},
+                {"name":"VASSL-macos-arm64.zip.sha256","browser_download_url":"https://x/a.zip.sha256",
+                 "size":84,"content_type":"text/plain"}
+            ]}]"#;
         let releases: Vec<Release> = serde_json::from_str(json).unwrap();
         let update = select_update(&releases, &v("0.1.0"), ASSET).unwrap();
         assert_eq!(update.size, 42);

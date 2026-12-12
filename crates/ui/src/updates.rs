@@ -296,11 +296,12 @@ impl RootView {
         cx.notify();
         let task = cx.spawn_in(window, async move |this, cx| {
             let archive = download.archive.clone();
+            let version = download.version.clone();
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let running = std::env::current_exe()?;
-                    vassl_tools_update::install(&archive, &running)
+                    vassl_tools_update::install(&archive, &running, &version)
                 })
                 .await;
             this.update_in(cx, |this, window, cx| match result {
@@ -347,7 +348,7 @@ mod tests {
             asset_name: "VASSL-macos-arm64.zip".into(),
             download_url: "https://example.test/a.zip".into(),
             size: 1,
-            checksum_url: None,
+            checksum_url: "https://example.test/a.zip.sha256".into(),
             notes: String::new(),
             page_url: None,
         }

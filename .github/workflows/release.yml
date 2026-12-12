@@ -11,8 +11,33 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  version-check:
+    name: Verify tag matches crate version
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check Cargo version matches tag
+        run: |
+          python3 - <<'PY'
+          import os, sys, tomllib
+          tag = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          with open("Cargo.toml", "rb") as f:
+              ws = tomllib.load(f)
+          with open("crates/desktop/Cargo.toml", "rb") as f:
+              desktop = tomllib.load(f)
+          pkg_ver = desktop["package"].get("version")
+          if isinstance(pkg_ver, dict) and pkg_ver.get("workspace"):
+              pkg_ver = ws["workspace"]["package"]["version"]
+          print(f"Tag: {tag}, crate: {pkg_ver}")
+          if tag != pkg_ver:
+              sys.exit(f"Tag version {tag} != crate version {pkg_ver}")
+          PY
+
   macos:
     name: macOS (${{ matrix.arch }})
+    needs: version-check
+    if: ${{ !startsWith(github.ref, 'refs/tags/') || needs.version-check.result == 'success' }}
     runs-on: macos-15
     strategy:
       matrix:
@@ -53,8 +78,24 @@ jobs:
           rm "$RUNNER_TEMP/cert.p12"
           echo "SIGN_IDENTITY=$DEV_ID_IDENTITY" >> "$GITHUB_ENV"
 
-      - name: Bundle .app, zip and DMG
-        run: script/bundle-macos.sh ${{ matrix.target }} ${{ matrix.arch }}
+      - name: Build .app
+        run: script/bundle-macos.sh ${{ matrix.target }} ${{ matrix.arch }} --app-only
+
+      - name: Notarize and staple .app
+        if: env.SIGNED == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
+          TEAM_ID: ${{ secrets.TEAM_ID }}
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent "dist/VASSL Tools.app" "$RUNNER_TEMP/app-notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/app-notarize.zip" \
+            --apple-id "$APPLE_ID" --team-id "$TEAM_ID" --password "$APPLE_ID_PASSWORD" --wait
+          xcrun stapler staple "dist/VASSL Tools.app"
+          rm -f "$RUNNER_TEMP/app-notarize.zip"
+
+      - name: Package updater zip and DMG
+        run: script/bundle-macos.sh ${{ matrix.target }} ${{ matrix.arch }} --package-only
 
       - name: Notarize DMG
         if: env.SIGNED == 'true'
@@ -77,6 +118,8 @@ jobs:
 
   windows:
     name: Windows (x86_64)
+    needs: version-check
+    if: ${{ !startsWith(github.ref, 'refs/tags/') || needs.version-check.result == 'success' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
@@ -122,7 +165,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: [macos, windows]
+    needs: [version-check, macos, windows]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
