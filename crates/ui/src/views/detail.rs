@@ -45,6 +45,14 @@ pub(super) fn panel(v: &ViewCtx<'_>, section: Section, cx: &mut Context<RootView
             Some(supplier) => supplier_detail(v, supplier, cx),
             None => nothing_selected(IconName::Building2, "Select a supplier"),
         },
+        Section::AuditLog => match v
+            .selection
+            .audit
+            .and_then(|id| v.data.audit.find(|entry| entry.id == id))
+        {
+            Some(entry) => super::audit::detail(v, entry),
+            None => nothing_selected(IconName::GalleryVerticalEnd, "Select a change"),
+        },
         Section::Home | Section::Settings => div().into_any_element(),
     };
     v_flex()

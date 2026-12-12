@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use vassl_tools_data::DbExecutor;
 use vassl_tools_ui::{
     actions::{
-        self as app_actions, NewRecord, OpenSearch, ShowDashboard, ShowInventory, ShowPricebook,
-        ShowProjects, ShowQuotations, ShowSettings, ShowSuppliers,
+        self as app_actions, NewRecord, OpenSearch, ShowAuditLog, ShowDashboard, ShowInventory,
+        ShowPricebook, ShowProjects, ShowQuotations, ShowSettings, ShowSuppliers,
     },
     RootView, Startup,
 };
@@ -68,6 +68,8 @@ fn menus() -> Vec<Menu> {
             MenuItem::action("Pricebook", ShowPricebook),
             MenuItem::action("Suppliers", ShowSuppliers),
             MenuItem::action("Projects", ShowProjects),
+            MenuItem::separator(),
+            MenuItem::action("Audit Log", ShowAuditLog),
         ]),
     ]
 }

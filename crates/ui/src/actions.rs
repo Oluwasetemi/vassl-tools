@@ -18,6 +18,7 @@ actions!(
         ShowQuotations,
         ShowProjects,
         ShowSuppliers,
+        ShowAuditLog,
         ShowSettings,
     ]
 );
@@ -34,6 +35,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-3", ShowPricebook, None),
         KeyBinding::new("secondary-4", ShowSuppliers, None),
         KeyBinding::new("secondary-5", ShowProjects, None),
+        KeyBinding::new("secondary-shift-a", ShowAuditLog, None),
         KeyBinding::new("secondary-,", ShowSettings, None),
     ]
 }

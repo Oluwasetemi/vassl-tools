@@ -71,6 +71,26 @@ pub(super) fn toolbar(
                 )
                 .into_any_element(),
         ),
+        Section::AuditLog => Some(
+            h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(220.))
+                        .child(Input::new(v.audit_filter_input).prefix(IconName::Search)),
+                )
+                .child(
+                    Button::new("refresh-audit")
+                        .ghost()
+                        .small()
+                        .icon(IconName::RotateCw)
+                        .label("Refresh")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.reload_section(Section::AuditLog, window, cx);
+                        })),
+                )
+                .into_any_element(),
+        ),
         _ => None,
     }
 }
@@ -110,6 +130,7 @@ pub(super) fn section_table(
         Section::Quotations => quotation_table(v),
         Section::Projects => project_table(v),
         Section::Suppliers => supplier_table(v),
+        Section::AuditLog => super::audit::table(v),
         Section::Home | Section::Settings => return div().into_any_element(),
     };
     if table.rows.is_empty() {
@@ -136,6 +157,14 @@ fn empty_table(v: &ViewCtx<'_>, section: Section, cx: &mut Context<RootView>) ->
             "No projects yet",
             "A project is a client job. Quotations belong to a project.",
         ),
+        Section::AuditLog if !v.audit_filter.trim().is_empty() => (
+            "No matching changes",
+            "Try a user name, a kind of record, an action or #record number.",
+        ),
+        Section::AuditLog => (
+            "No changes recorded yet",
+            "Every create, edit and delete will be listed here.",
+        ),
         Section::Suppliers if !v.supplier_filter.trim().is_empty() => (
             "No matching suppliers",
             "Try a different name, contact or email.",
@@ -146,7 +175,9 @@ fn empty_table(v: &ViewCtx<'_>, section: Section, cx: &mut Context<RootView>) ->
         ),
     };
     let state = empty_state(section_icon(section), title, description);
-    if section == Section::Suppliers && !v.supplier_filter.trim().is_empty() {
+    if section == Section::AuditLog
+        || (section == Section::Suppliers && !v.supplier_filter.trim().is_empty())
+    {
         return state.into_any_element();
     }
     state
@@ -169,18 +200,18 @@ fn empty_table(v: &ViewCtx<'_>, section: Section, cx: &mut Context<RootView>) ->
 }
 
 /// Rows ready to draw, plus their column titles.
-struct RecordTable {
-    headers: [&'static str; 3],
-    rows: Vec<RecordRow>,
+pub(super) struct RecordTable {
+    pub headers: [&'static str; 3],
+    pub rows: Vec<RecordRow>,
 }
 
-struct RecordRow {
-    id: i64,
-    selected: bool,
-    title: SharedString,
-    subtitle: SharedString,
-    value: SharedString,
-    status: AnyElement,
+pub(super) struct RecordRow {
+    pub id: i64,
+    pub selected: bool,
+    pub title: SharedString,
+    pub subtitle: SharedString,
+    pub value: SharedString,
+    pub status: AnyElement,
 }
 
 fn record_table(
@@ -459,7 +490,7 @@ impl RootView {
             Section::Projects => self.open_project_form(window, cx),
             Section::Suppliers => self.open_supplier_form(window, cx),
             Section::Settings => self.submit_settings_form(window, cx),
-            Section::Home => {}
+            Section::Home | Section::AuditLog => {}
         }
     }
 
@@ -477,6 +508,7 @@ impl RootView {
             Section::Quotations => self.select_quotation(id, window, cx),
             Section::Projects => self.selection.project = Some(id),
             Section::Suppliers => self.selection.supplier = Some(id),
+            Section::AuditLog => self.selection.audit = Some(id),
             Section::Home | Section::Settings => {}
         }
     }

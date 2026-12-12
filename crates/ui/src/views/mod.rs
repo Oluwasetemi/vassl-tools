@@ -1,5 +1,6 @@
 //! The signed-in workspace: app chrome, per-section tables and the detail panel.
 
+mod audit;
 mod dashboard;
 mod detail;
 mod quotation;
@@ -43,6 +44,8 @@ pub(crate) struct ViewCtx<'a> {
     pub supplier_filter: &'a str,
     pub supplier_filter_input: &'a gpui::Entity<InputState>,
     pub supplier_sort_ascending: bool,
+    pub audit_filter: &'a str,
+    pub audit_filter_input: &'a gpui::Entity<InputState>,
     pub settings_form: &'a SettingsForm,
     pub save: SaveState,
     /// Narrow window: the detail panel goes under the table instead of beside it.
@@ -57,6 +60,7 @@ pub(crate) fn section_icon(section: Section) -> IconName {
         Section::Quotations => IconName::FileText,
         Section::Projects => IconName::Folder,
         Section::Suppliers => IconName::Building2,
+        Section::AuditLog => IconName::GalleryVerticalEnd,
         Section::Settings => IconName::Settings,
     }
 }
@@ -70,7 +74,7 @@ pub(crate) fn primary_action(section: Section, user: &AuthUser) -> Option<&'stat
         Section::Projects => Some("New project"),
         Section::Suppliers => Some("New supplier"),
         Section::Settings => Some("Save settings"),
-        Section::Home => None,
+        Section::Home | Section::AuditLog => None,
     }
     .filter(|_| section.is_visible_to(user))
 }
@@ -144,11 +148,9 @@ pub(crate) fn sidebar(
                 SidebarMenuItem::new(section.label())
                     .icon(section_icon(section))
                     .active(section == selected)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.state.select(section);
-                        this.pending_delete = None;
-                        cx.notify();
+                        this.open_section(section, window, cx);
                     }))
             })),
         )
@@ -549,6 +551,7 @@ fn section_metrics(section: Section, data: &Workspace) -> Vec<ViewMetric> {
                 "have a preferred supplier",
             ),
         ],
+        Section::AuditLog => audit::metrics(data),
         Section::Settings => Vec::new(),
     }
 }
