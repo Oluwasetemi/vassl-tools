@@ -356,7 +356,7 @@ fn edit_user_button(id: i64, cx: &mut Context<RootView>) -> AnyElement {
         .into_any_element()
 }
 
-fn value_text(theme: Theme, text: impl Into<SharedString>) -> AnyElement {
+fn value_text(theme: &Theme, text: impl Into<SharedString>) -> AnyElement {
     div()
         .max_w(px(320.))
         .truncate()

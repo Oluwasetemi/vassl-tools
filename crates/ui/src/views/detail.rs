@@ -70,7 +70,7 @@ fn nothing_selected(icon: IconName, title: &'static str) -> AnyElement {
     empty_state(icon, title, "Open a row in the table to see it here.").into_any_element()
 }
 
-pub(super) fn heading(theme: Theme, title: String, subtitle: String) -> impl IntoElement {
+pub(super) fn heading(theme: &Theme, title: String, subtitle: String) -> impl IntoElement {
     v_flex()
         .gap_1()
         .child(
@@ -88,7 +88,7 @@ pub(super) fn heading(theme: Theme, title: String, subtitle: String) -> impl Int
         )
 }
 
-pub(super) fn section_title(theme: Theme, title: &'static str) -> impl IntoElement {
+pub(super) fn section_title(theme: &Theme, title: &'static str) -> impl IntoElement {
     div()
         .pt(px(6.))
         .text_size(px(12.))

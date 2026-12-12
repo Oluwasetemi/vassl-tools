@@ -80,7 +80,7 @@ pub(crate) fn render(
 
 // ---- header -------------------------------------------------------------------------------
 
-fn header(theme: Theme, collapsed: bool, cx: &mut Context<RootView>) -> impl IntoElement {
+fn header(theme: &Theme, collapsed: bool, cx: &mut Context<RootView>) -> impl IntoElement {
     let toggle = Button::new("sidebar-toggle")
         .ghost()
         .small()
@@ -149,7 +149,7 @@ fn header(theme: Theme, collapsed: bool, cx: &mut Context<RootView>) -> impl Int
 }
 
 /// The brand mark: a monogram on an accent gradient.
-fn logo(theme: Theme) -> impl IntoElement {
+fn logo(theme: &Theme) -> impl IntoElement {
     div()
         .flex()
         .flex_shrink_0()
@@ -238,7 +238,7 @@ fn quick_actions(
 
 /// "New" opens a menu of every record the user may create, wherever they are.
 fn new_menu(
-    theme: Theme,
+    theme: &Theme,
     collapsed: bool,
     creatable: Vec<(Section, &'static str)>,
     root: WeakEntity<RootView>,
@@ -323,7 +323,7 @@ fn nav_list(
 }
 
 fn group_heading(
-    theme: Theme,
+    theme: &Theme,
     group: SidebarGroup,
     folded: bool,
     cx: &mut Context<RootView>,
@@ -357,7 +357,7 @@ fn group_heading(
 }
 
 fn nav_row(
-    theme: Theme,
+    theme: &Theme,
     section: Section,
     active: bool,
     badge: Option<NavBadge>,
@@ -453,7 +453,7 @@ fn nav_row(
         .into_any_element()
 }
 
-fn badge_pill(theme: Theme, badge: NavBadge) -> Stateful<Div> {
+fn badge_pill(theme: &Theme, badge: NavBadge) -> Stateful<Div> {
     let color = badge_color(theme, badge.tone);
     div()
         .id("nav-badge")
@@ -471,7 +471,7 @@ fn badge_pill(theme: Theme, badge: NavBadge) -> Stateful<Div> {
         .child(nav::badge_text(badge.count))
 }
 
-fn badge_color(theme: Theme, tone: BadgeTone) -> Hsla {
+fn badge_color(theme: &Theme, tone: BadgeTone) -> Hsla {
     match tone {
         BadgeTone::Neutral => theme.muted_strong,
         BadgeTone::Warning => theme.bright_yellow,
@@ -554,7 +554,7 @@ struct RecentRow {
     active: bool,
 }
 
-fn recent_row(theme: Theme, row: RecentRow, cx: &mut Context<RootView>) -> impl IntoElement {
+fn recent_row(theme: &Theme, row: RecentRow, cx: &mut Context<RootView>) -> impl IntoElement {
     let id = row.id;
     v_flex()
         .id(SharedString::from(format!("recent-quotation-{id}")))
@@ -608,7 +608,7 @@ fn recent_row(theme: Theme, row: RecentRow, cx: &mut Context<RootView>) -> impl 
         )
 }
 
-fn status_color(theme: Theme, status: QuotationStatus) -> Hsla {
+fn status_color(theme: &Theme, status: QuotationStatus) -> Hsla {
     match status {
         QuotationStatus::Draft => theme.bright_yellow,
         QuotationStatus::Sent => theme.bright_blue,
@@ -645,7 +645,7 @@ fn footer(
 /// A card that appears only while an update needs the user: one to download, or one to restart
 /// into.
 fn update_card(
-    theme: Theme,
+    theme: &Theme,
     status: &UpdateStatus,
     cx: &mut Context<RootView>,
 ) -> Option<impl IntoElement> {
@@ -715,7 +715,7 @@ fn update_card(
 /// The collapsed rail's stand-in for [`update_card`]: an icon button that runs the same action
 /// (download, or restart into the update), with the details in its tooltip.
 fn update_dot(
-    theme: Theme,
+    theme: &Theme,
     status: &UpdateStatus,
     cx: &mut Context<RootView>,
 ) -> Option<impl IntoElement> {

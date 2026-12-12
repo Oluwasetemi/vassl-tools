@@ -81,7 +81,7 @@ impl StockForm {
         Ok(entry)
     }
 
-    pub fn render(&self, theme: Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {
+    pub fn render(&self, theme: &Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {
         let withdraw = self.direction == StockDirection::Withdraw;
         let fields = v_form()
             .child(

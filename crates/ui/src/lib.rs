@@ -609,7 +609,7 @@ impl RootView {
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = self.theme;
+        let theme = &self.theme.clone();
         let shell = div()
             .relative()
             .flex()
@@ -773,7 +773,7 @@ impl Render for RootView {
     }
 }
 
-fn startup_error_screen(theme: Theme, error: &str) -> impl IntoElement {
+fn startup_error_screen(theme: &Theme, error: &str) -> impl IntoElement {
     let subtitle = if error.contains("restored") || error.contains("before-restore") {
         "Check the details below and verify your data folder before restarting the app."
     } else {

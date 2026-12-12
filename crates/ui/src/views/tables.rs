@@ -242,7 +242,7 @@ pub(super) struct RecordRow {
 }
 
 fn record_table(
-    theme: Theme,
+    theme: &Theme,
     section: Section,
     mut table: RecordTable,
     limit: usize,

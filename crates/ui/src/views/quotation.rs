@@ -278,7 +278,7 @@ fn lines(v: &ViewCtx<'_>, quotation_id: i64, cx: &mut Context<RootView>) -> AnyE
         .into_any_element()
 }
 
-fn totals(theme: Theme, totals: &QuotationTotals) -> impl IntoElement {
+fn totals(theme: &Theme, totals: &QuotationTotals) -> impl IntoElement {
     let row = |label: String, amount: String, strong: bool| {
         h_flex()
             .text_size(px(13.))

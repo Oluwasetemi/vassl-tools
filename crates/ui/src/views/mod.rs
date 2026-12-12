@@ -37,7 +37,7 @@ use crate::{
 
 /// What every view reads while rendering, borrowed from [`RootView`].
 pub(crate) struct ViewCtx<'a> {
-    pub theme: Theme,
+    pub theme: &'a Theme,
     pub user: &'a AuthUser,
     pub data: &'a Workspace,
     pub selection: Selection,
@@ -137,7 +137,7 @@ pub(crate) fn main_content(
 }
 
 fn page_header(
-    theme: Theme,
+    theme: &Theme,
     section: Section,
     user: &AuthUser,
     save: SaveState,
@@ -223,7 +223,7 @@ fn section_body(v: &ViewCtx<'_>, section: Section, cx: &mut Context<RootView>) -
 
 /// A rounded card with an icon, a title, optional toolbar and a body.
 fn panel(
-    theme: Theme,
+    theme: &Theme,
     title: &'static str,
     section: Section,
     toolbar: Option<AnyElement>,
@@ -442,7 +442,7 @@ fn section_metrics(section: Section, data: &Workspace) -> Vec<ViewMetric> {
 
 // Shared pieces.
 
-pub(crate) fn detail_line(theme: Theme, label: &'static str, value: &str) -> impl IntoElement {
+pub(crate) fn detail_line(theme: &Theme, label: &'static str, value: &str) -> impl IntoElement {
     v_flex()
         .gap_1()
         .child(
@@ -467,7 +467,7 @@ type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static>;
 
 /// The red "are you sure" box under a Delete button.
 pub(crate) fn confirm_delete(
-    theme: Theme,
+    theme: &Theme,
     message: &'static str,
     on_confirm: Handler,
     cx: &mut Context<RootView>,

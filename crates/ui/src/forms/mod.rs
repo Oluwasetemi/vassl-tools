@@ -227,7 +227,7 @@ pub(crate) struct FormFrame {
 /// A centred modal with a header, the form body, the error and Cancel/Save buttons.
 pub(crate) fn form_overlay(
     frame: FormFrame,
-    theme: Theme,
+    theme: &Theme,
     state: (&FormState, SaveState),
     body: impl IntoElement,
     on_cancel: ClickHandler,
