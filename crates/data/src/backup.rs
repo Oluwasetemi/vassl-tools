@@ -1,9 +1,10 @@
 //! Copies of the database: backing up to a file, and restoring one at the next start.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context as _, Result};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{backup::Backup, Connection, OpenFlags};
 use vassl_tools_core::Permission;
 
 use crate::session;
@@ -12,16 +13,34 @@ use crate::session;
 /// rights, because the copy holds everything, password hashes included.
 pub fn backup_database(conn: &Connection, dest: &Path) -> Result<()> {
     session::require(conn, &[Permission::Admin])?;
-    if dest.exists() {
-        // VACUUM INTO refuses to overwrite; the save dialog has already asked the user.
-        std::fs::remove_file(dest)
-            .with_context(|| format!("Could not replace {}", dest.display()))?;
+    if let Some(live) = conn.path().filter(|path| !path.is_empty()) {
+        refuse_live_target(
+            Path::new(live),
+            dest,
+            "Cannot write a backup over the live database or its journal files.",
+        )?;
     }
-    let dest = dest
+    if let Some(parent) = dest
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("Could not create {}", parent.display()))?;
+    }
+
+    let tmp = unique_temp_path(dest, "vassl-backup");
+    let _ = remove_sqlite_files(&tmp);
+    let tmp_str = tmp
         .to_str()
         .context("The backup path is not valid UTF-8.")?;
-    conn.execute("VACUUM INTO ?1", [dest])
-        .context("Could not write the backup")?;
+    if let Err(err) = conn.execute("VACUUM INTO ?1", [tmp_str]) {
+        let _ = remove_sqlite_files(&tmp);
+        return Err(err).context("Could not write the backup");
+    }
+    if let Err(err) = replace_file(&tmp, dest) {
+        let _ = remove_sqlite_files(&tmp);
+        return Err(err).with_context(|| format!("Could not save backup to {}", dest.display()));
+    }
     Ok(())
 }
 
@@ -36,53 +55,301 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Checks that `source` is a VASSL Tools database (or an old VASSL one) and copies it next to
-/// `db_path`, to replace it at the next start. Requires administrator rights.
-pub fn stage_restore(conn: &Connection, source: &Path, db_path: &Path) -> Result<()> {
-    session::require(conn, &[Permission::Admin])?;
-    let candidate = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .with_context(|| format!("Could not open {}", source.display()))?;
-    let has_table = |name: &str| -> Result<bool> {
-        Ok(candidate.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
-            [name],
-            |row| row.get::<_, i64>(0),
-        )? > 0)
-    };
-    if !has_table("users")? || !has_table("products")? {
-        bail!("{} is not a VASSL database.", source.display());
+fn unique_temp_path(target: &Path, tag: &str) -> PathBuf {
+    let parent = target
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let stem = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("db");
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    parent.join(format!(".{stem}.{tag}-{}-{nanos}.tmp", std::process::id()))
+}
+
+fn normalized_path(path: &Path) -> PathBuf {
+    if let Ok(canonical) = path.canonicalize() {
+        return canonical;
     }
-    drop(candidate);
-    std::fs::copy(source, staged_restore_path(db_path))
-        .with_context(|| format!("Could not copy {}", source.display()))?;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let normalized = match (parent.canonicalize(), path.file_name()) {
+        (Ok(dir), Some(name)) => dir.join(name),
+        _ => path.to_path_buf(),
+    };
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    {
+        PathBuf::from(normalized.to_string_lossy().to_lowercase())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        normalized
+    }
+}
+
+fn same_target(left: &Path, right: &Path) -> bool {
+    let left_norm = normalized_path(left);
+    let right_norm = normalized_path(right);
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
+        left_norm
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&right_norm.to_string_lossy())
+    } else {
+        left_norm == right_norm
+    }
+}
+
+fn refuse_live_target(live_db: &Path, candidate: &Path, message: &str) -> Result<()> {
+    for suffix in ["", "-wal", "-shm"] {
+        let protected = with_suffix(live_db, suffix);
+        if same_target(&protected, candidate) {
+            bail!("{message}");
+        }
+    }
     Ok(())
 }
 
-/// If a restore is staged for `db_path`, moves the current database (and its WAL files) aside
-/// as `<name>.before-restore-<time>` and puts the staged copy in its place. Returns the path the
-/// old database was kept at. Call before opening the database.
+fn remove_sqlite_files(base: &Path) -> std::io::Result<()> {
+    for suffix in ["", "-wal", "-shm"] {
+        let file = with_suffix(base, suffix);
+        if file.exists() {
+            std::fs::remove_file(file)?;
+        }
+    }
+    Ok(())
+}
+
+fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::fs::rename(from, to)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if !to.exists() {
+            return std::fs::rename(from, to);
+        }
+        let backup = unique_temp_path(to, "prev");
+        std::fs::rename(to, &backup)?;
+        match std::fs::rename(from, to) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&backup);
+                Ok(())
+            }
+            Err(err) => {
+                let _ = std::fs::rename(&backup, to);
+                Err(err)
+            }
+        }
+    }
+}
+
+fn has_table(conn: &Connection, name: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [name],
+        |row| row.get::<_, i64>(0),
+    )? > 0)
+}
+
+fn check_integrity(conn: &Connection) -> Result<()> {
+    let status: String = conn
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .context("Database integrity check failed")?;
+    if !status.eq_ignore_ascii_case("ok") {
+        bail!("Database integrity check failed: {status}");
+    }
+    Ok(())
+}
+
+fn validate_staged_file(path: &Path) -> Result<()> {
+    let conn = Connection::open(path)
+        .with_context(|| format!("Could not open staged database {}", path.display()))?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    check_integrity(&conn)?;
+    crate::migrate(&conn)?;
+    let _ = crate::user_count(&conn)?;
+    drop(conn);
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = with_suffix(path, suffix);
+        if sidecar.exists() {
+            let _ = std::fs::remove_file(sidecar);
+        }
+    }
+    Ok(())
+}
+
+/// Checks that `source` is a VASSL Tools database (or an old VASSL one), prepares a validated
+/// single-file snapshot (converting legacy schemas via `legacy::import`), and stages it beside
+/// `db_path` to replace it at the next start. Requires administrator rights.
+pub fn stage_restore(conn: &Connection, source: &Path, db_path: &Path) -> Result<()> {
+    session::require(conn, &[Permission::Admin])?;
+    refuse_live_target(
+        db_path,
+        source,
+        "Cannot restore the live database onto itself.",
+    )?;
+
+    let candidate = Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .with_context(|| format!("Could not open {}", source.display()))?;
+    check_integrity(&candidate)?;
+    if !has_table(&candidate, "users")? || !has_table(&candidate, "products")? {
+        bail!("{} is not a VASSL database.", source.display());
+    }
+
+    let has_migrations = has_table(&candidate, "schema_migrations")?;
+    if has_migrations {
+        let max_version: Option<i64> =
+            candidate.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+                row.get(0)
+            })?;
+        if let Some(max) = max_version.filter(|&v| v > crate::migrations::LATEST_VERSION) {
+            bail!(
+                "{} uses a newer schema (version {max}, supported up to {}). Update VASSL Tools before restoring it.",
+                source.display(),
+                crate::migrations::LATEST_VERSION
+            );
+        }
+    } else if !has_table(&candidate, "suppliers")?
+        && !has_table(&candidate, "quotations")?
+        && !has_table(&candidate, "settings")?
+    {
+        bail!("{} is not a VASSL database.", source.display());
+    }
+
+    let tmp = with_suffix(db_path, ".restore.tmp");
+    let _ = remove_sqlite_files(&tmp);
+    let prepare = (|| -> Result<()> {
+        if has_migrations {
+            let mut dst = Connection::open(&tmp)
+                .with_context(|| format!("Could not stage restore at {}", tmp.display()))?;
+            Backup::new(&candidate, &mut dst)
+                .context("Could not start SQLite backup")?
+                .run_to_completion(1024, Duration::from_millis(5), None)
+                .context("Could not snapshot the backup database")?;
+            drop(dst);
+        } else {
+            // Legacy VASSL databases lack ON DELETE CASCADE and need rate/FK normalization.
+            let mut dst = Connection::open(&tmp)
+                .with_context(|| format!("Could not stage restore at {}", tmp.display()))?;
+            dst.pragma_update(None, "foreign_keys", "ON")?;
+            crate::migrate(&dst)?;
+            crate::legacy::import(&mut dst, source)?;
+            drop(dst);
+        }
+        validate_staged_file(&tmp)?;
+        let staged = staged_restore_path(db_path);
+        replace_file(&tmp, &staged)
+            .with_context(|| format!("Could not stage {}", staged.display()))?;
+        Ok(())
+    })();
+    drop(candidate);
+    if let Err(err) = prepare {
+        let _ = remove_sqlite_files(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn unique_backup_prefix(db_path: &Path) -> PathBuf {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let base = with_suffix(db_path, &format!(".before-restore-{stamp}"));
+    if !["", "-wal", "-shm"]
+        .into_iter()
+        .any(|suffix| with_suffix(&base, suffix).exists())
+    {
+        return base;
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_nanos());
+    with_suffix(db_path, &format!(".before-restore-{stamp}-{nanos}"))
+}
+
+/// If a restore is staged for `db_path`, validates it, moves the current database (and its WAL
+/// files) aside as `<name>.before-restore-<time>`, and puts the staged copy in its place.
+/// Returns the path the old database was kept at. Call before opening the database.
 pub fn apply_staged_restore(db_path: &Path) -> Result<Option<PathBuf>> {
     let staged = staged_restore_path(db_path);
     if !staged.exists() {
         return Ok(None);
     }
-    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let kept = with_suffix(db_path, &format!(".before-restore-{stamp}"));
+    if let Err(err) = validate_staged_file(&staged) {
+        let invalid = unique_temp_path(&staged, "invalid");
+        let _ = std::fs::rename(&staged, &invalid);
+        return Err(err.context(
+            "Staged restore failed validation; nothing in the live database was changed",
+        ));
+    }
+
+    let kept = unique_backup_prefix(db_path);
+    let mut moved = Vec::new();
     for suffix in ["", "-wal", "-shm"] {
         let current = with_suffix(db_path, suffix);
         if current.exists() {
-            std::fs::rename(&current, with_suffix(&kept, suffix))
-                .with_context(|| format!("Could not move {} aside", current.display()))?;
+            if let Err(err) = std::fs::rename(&current, with_suffix(&kept, suffix)) {
+                rollback_moved(db_path, &kept, &moved);
+                return Err(err)
+                    .with_context(|| format!("Could not move {} aside", current.display()));
+            }
+            moved.push(suffix);
         }
     }
-    std::fs::rename(&staged, db_path).context("Could not put the restored database in place")?;
+    if let Err(err) = std::fs::rename(&staged, db_path) {
+        rollback_moved(db_path, &kept, &moved);
+        return Err(err).context("Could not put the restored database in place");
+    }
     Ok(Some(kept))
+}
+
+fn rollback_moved(db_path: &Path, kept: &Path, suffixes: &[&str]) {
+    for suffix in suffixes.iter().rev() {
+        let backup = with_suffix(kept, suffix);
+        let target = with_suffix(db_path, suffix);
+        if backup.exists() && !target.exists() {
+            let _ = std::fs::rename(backup, target);
+        }
+    }
+}
+
+/// Moves a failed restored database aside and puts `kept` back at `db_path`.
+pub(crate) fn rollback_restore(db_path: &Path, kept: &Path) -> Result<()> {
+    let failed = unique_temp_path(db_path, "restore-failed");
+    for suffix in ["", "-wal", "-shm"] {
+        let current = with_suffix(db_path, suffix);
+        if current.exists() {
+            std::fs::rename(&current, with_suffix(&failed, suffix))
+                .with_context(|| format!("Could not move failed {} aside", current.display()))?;
+        }
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let backup = with_suffix(kept, suffix);
+        if backup.exists() {
+            std::fs::rename(&backup, with_suffix(db_path, suffix)).with_context(|| {
+                format!(
+                    "Could not restore {} back to {}",
+                    backup.display(),
+                    db_path.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{list_products, open_connection, sign_in, test_support};
+    use crate::{
+        create_project, create_quotation, delete_quotation, list_products, open_connection,
+        sign_in, test_support,
+    };
+    use vassl_tools_core::{NewProject, NewQuotation, QuotationStatus};
 
     #[test]
     fn backup_then_restore_round_trips() {
@@ -91,7 +358,7 @@ mod tests {
         test_support::product(&conn, "CAM-1");
         let backup = dir.path().join("backup.sqlite");
         backup_database(&conn, &backup).unwrap();
-        // A second backup to the same file replaces it.
+        // A second backup to the same file replaces it atomically.
         backup_database(&conn, &backup).unwrap();
 
         // A fresh database at db_path, then restore the backup over it.
@@ -112,6 +379,43 @@ mod tests {
     }
 
     #[test]
+    fn backup_refuses_to_overwrite_live_database_or_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("vassl.db");
+        let conn = open_connection(&db_path).unwrap();
+        crate::create_first_admin(&conn, "admin", "secret123").unwrap();
+
+        let err_db = backup_database(&conn, &db_path).unwrap_err();
+        assert!(err_db.to_string().contains("live database"), "{err_db}");
+        let err_wal = backup_database(&conn, &with_suffix(&db_path, "-wal")).unwrap_err();
+        assert!(err_wal.to_string().contains("live database"), "{err_wal}");
+        let err_shm = backup_database(&conn, &with_suffix(&db_path, "-shm")).unwrap_err();
+        assert!(err_shm.to_string().contains("live database"), "{err_shm}");
+    }
+
+    #[test]
+    fn backup_preserves_existing_file_on_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = test_support::signed_in_conn();
+        crate::create_user(
+            &conn,
+            &crate::NewUser {
+                username: "clerk".into(),
+                password: "password1".into(),
+                is_admin: false,
+                permissions: vassl_tools_core::Permissions::ALL,
+            },
+        )
+        .unwrap();
+        sign_in(&conn, "clerk", "password1").unwrap().unwrap();
+
+        let existing = dir.path().join("existing.sqlite");
+        std::fs::write(&existing, b"previous-backup").unwrap();
+        assert!(backup_database(&conn, &existing).is_err());
+        assert_eq!(std::fs::read(&existing).unwrap(), b"previous-backup");
+    }
+
+    #[test]
     fn restore_rejects_files_that_are_not_vassl_databases() {
         let dir = tempfile::tempdir().unwrap();
         let other = dir.path().join("other.sqlite");
@@ -122,5 +426,139 @@ mod tests {
         let conn = test_support::signed_in_conn();
         let err = stage_restore(&conn, &other, &dir.path().join("vassl.db")).unwrap_err();
         assert!(err.to_string().contains("not a VASSL database"), "{err}");
+    }
+
+    #[test]
+    fn restore_rejects_corrupt_or_newer_schema_without_touching_live_db() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("vassl.db");
+        let live = open_connection(&db_path).unwrap();
+        crate::create_first_admin(&live, "admin", "secret123").unwrap();
+
+        let corrupt = dir.path().join("corrupt.sqlite");
+        std::fs::write(&corrupt, b"not sqlite bytes at all").unwrap();
+        assert!(stage_restore(&live, &corrupt, &db_path).is_err());
+        assert!(!staged_restore_path(&db_path).exists());
+
+        let newer = dir.path().join("newer.sqlite");
+        let newer_conn = open_connection(&newer).unwrap();
+        newer_conn
+            .execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, '2027-01-01T00:00:00Z')",
+                [crate::migrations::LATEST_VERSION + 5],
+            )
+            .unwrap();
+        drop(newer_conn);
+
+        let err = stage_restore(&live, &newer, &db_path).unwrap_err();
+        assert!(err.to_string().contains("newer schema"), "{err}");
+        assert!(!staged_restore_path(&db_path).exists());
+
+        // Also ensure an externally corrupted staged file does not touch db_path.
+        std::fs::write(staged_restore_path(&db_path), b"corrupted").unwrap();
+        drop(live);
+        assert!(apply_staged_restore(&db_path).is_err());
+        let reopened = open_connection(&db_path).unwrap();
+        sign_in(&reopened, "admin", "secret123").unwrap().unwrap();
+    }
+
+    #[test]
+    fn restore_converts_legacy_database_so_quotation_delete_cascades() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("legacy.sqlite");
+        let legacy_conn = Connection::open(&legacy).unwrap();
+        legacy_conn
+            .execute_batch(
+                "CREATE TABLE settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+                 CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL,
+                    password_hash TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0,
+                    can_inventory INTEGER NOT NULL DEFAULT 0, can_pricebook INTEGER NOT NULL DEFAULT 0,
+                    can_quotations INTEGER NOT NULL DEFAULT 0, allow_delete INTEGER NOT NULL DEFAULT 0,
+                    allow_price_edit INTEGER NOT NULL DEFAULT 0, must_change_password INTEGER NOT NULL DEFAULT 0,
+                    is_active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
+                 CREATE TABLE suppliers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, created_at TEXT NOT NULL);
+                 CREATE TABLE products (id INTEGER PRIMARY KEY AUTOINCREMENT, sku TEXT UNIQUE NOT NULL,
+                    name TEXT NOT NULL, unit TEXT NOT NULL, created_at TEXT NOT NULL);
+                 CREATE TABLE projects (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+                    client_name TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'active', created_at TEXT NOT NULL);
+                 CREATE TABLE quotations (id INTEGER PRIMARY KEY AUTOINCREMENT, project_id INTEGER NOT NULL,
+                    reference_number TEXT UNIQUE NOT NULL, status TEXT NOT NULL DEFAULT 'draft',
+                    exchange_rate_jmd REAL NOT NULL DEFAULT 0, created_by TEXT NOT NULL,
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 CREATE TABLE quotation_items (id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    quotation_id INTEGER NOT NULL REFERENCES quotations(id),
+                    description TEXT NOT NULL, quantity REAL NOT NULL, unit_price_usd REAL NOT NULL,
+                    total_usd REAL NOT NULL);
+                 INSERT INTO projects (id, name, client_name, created_at) VALUES (1, 'Site', 'Acme', '2025-01-01');
+                 INSERT INTO quotations (id, project_id, reference_number, exchange_rate_jmd, created_by, created_at, updated_at)
+                    VALUES (1, 1, 'OLD-2025-0001', 0.0, 'boss', '2025-01-01', '2025-01-01');
+                 INSERT INTO quotation_items (id, quotation_id, description, quantity, unit_price_usd, total_usd)
+                    VALUES (1, 1, 'Camera', 2, 100.0, 200.0);",
+            )
+            .unwrap();
+        legacy_conn
+            .execute(
+                "INSERT INTO users (id, username, password_hash, is_admin, created_at) \
+                 VALUES (1, 'boss', ?1, 1, '2025-01-01')",
+                [crate::hash_password("oldpass1").unwrap()],
+            )
+            .unwrap();
+        drop(legacy_conn);
+
+        let db_path = dir.path().join("vassl.db");
+        let live = open_connection(&db_path).unwrap();
+        crate::create_first_admin(&live, "admin", "secret123").unwrap();
+        stage_restore(&live, &legacy, &db_path).unwrap();
+        drop(live);
+
+        apply_staged_restore(&db_path).unwrap().unwrap();
+        let restored = open_connection(&db_path).unwrap();
+        sign_in(&restored, "boss", "oldpass1").unwrap().unwrap();
+        let quote = crate::get_quotation(&restored, 1).unwrap();
+        assert!((quote.exchange_rate_jmd - 157.5).abs() < 1e-6);
+        delete_quotation(&restored, 1).unwrap();
+    }
+
+    #[test]
+    fn restore_captures_uncheckpointed_wal_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let source_path = dir.path().join("source.db");
+        let source = open_connection(&source_path).unwrap();
+        crate::create_first_admin(&source, "admin", "secret123").unwrap();
+        let proj = create_project(
+            &source,
+            NewProject {
+                name: "WAL Project".into(),
+                client_name: "Acme".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        create_quotation(
+            &source,
+            NewQuotation {
+                project_id: proj.id,
+                reference_number: "VASSL-2026-0001".into(),
+                status: QuotationStatus::Draft,
+                notes: None,
+                quotation_date: None,
+                exchange_rate_jmd: 157.5,
+                discount_percent: 0.0,
+                gct_percent: 15.0,
+                validity_days: 30,
+            },
+        )
+        .unwrap();
+        // Keep `source` open without checkpointing so pages sit in source.db-wal.
+        let db_path = dir.path().join("vassl.db");
+        let live = open_connection(&db_path).unwrap();
+        crate::create_first_admin(&live, "other", "secret123").unwrap();
+        stage_restore(&live, &source_path, &db_path).unwrap();
+        drop(live);
+        drop(source);
+
+        apply_staged_restore(&db_path).unwrap().unwrap();
+        let restored = open_connection(&db_path).unwrap();
+        assert_eq!(crate::list_quotations(&restored).unwrap().len(), 1);
     }
 }

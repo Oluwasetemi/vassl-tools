@@ -154,9 +154,28 @@ impl DbExecutor {
             .spawn(move || db_thread(worker_path, legacy, rx, ready_tx))
             .context("failed to spawn database worker")?;
 
-        let legacy_import = ready_rx
+        let legacy_import = match ready_rx
             .recv()
-            .context("database worker exited during startup")??;
+            .context("database worker exited during startup")
+            .and_then(|res| res)
+        {
+            Ok(import) => import,
+            Err(err) => {
+                if let Some(kept) = restored_over {
+                    return Err(match backup::rollback_restore(&path, &kept) {
+                        Ok(()) => err.context(format!(
+                            "Could not open the restored database; previous data was restored from {}",
+                            kept.display()
+                        )),
+                        Err(rollback_err) => err.context(format!(
+                            "Could not open the restored database and automatic rollback failed ({rollback_err:#}). Your previous data is kept at {}",
+                            kept.display()
+                        )),
+                    });
+                }
+                return Err(err);
+            }
+        };
         Ok((
             Self { jobs },
             OpenReport {
