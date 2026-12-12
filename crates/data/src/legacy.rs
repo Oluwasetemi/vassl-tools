@@ -143,7 +143,7 @@ pub fn find_legacy_database() -> Option<PathBuf> {
 }
 
 /// Imports `source` into `conn` when `conn` is empty and nothing was imported before.
-pub fn import_if_fresh(conn: &mut Connection, source: Option<&Path>) -> LegacyImport {
+pub(crate) fn import_if_fresh(conn: &mut Connection, source: Option<&Path>) -> LegacyImport {
     let Some(source) = source else {
         return LegacyImport::NotFound;
     };
@@ -187,11 +187,7 @@ fn same_file(conn: &Connection, source: &Path) -> bool {
 }
 
 /// Copies every known table from `source`. All-or-nothing.
-///
-/// # Errors
-///
-/// Fails when the database cannot be read or written.
-pub fn import(conn: &mut Connection, source: &Path) -> Result<ImportReport> {
+pub(crate) fn import(conn: &mut Connection, source: &Path) -> Result<ImportReport> {
     let source_str = source
         .to_str()
         .context("old database path is not valid UTF-8")?;

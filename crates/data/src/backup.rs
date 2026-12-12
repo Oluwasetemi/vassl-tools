@@ -120,12 +120,10 @@ fn recover_interrupted_restore(db_path: &Path) -> Result<()> {
     };
     let trimmed = kept.trim();
     if trimmed.is_empty() {
-        if staged_restore_path(db_path).exists() {
-            bail!(
-                "Found an empty restore journal at {} while a staged restore is waiting.",
-                journal.display()
-            );
-        }
+        tracing::warn!(
+            journal = %journal.display(),
+            "removing empty restore journal left before any files moved"
+        );
         std::fs::remove_file(&journal)
             .with_context(|| format!("Could not remove {}", journal.display()))?;
         return Ok(());
@@ -609,7 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_recovery_rejects_unreadable_or_empty_journals() {
+    fn restore_recovery_rejects_unreadable_and_clears_empty_journals() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("vassl.db");
         let journal = restore_journal_path(&db_path);
@@ -619,13 +617,12 @@ mod tests {
         assert!(apply_staged_restore(&db_path).is_err());
         std::fs::remove_dir(&journal).unwrap();
 
-        // Empty journal with staged restore refuses to guess; without staged restore clears cleanly.
+        // An empty journal is synced before any rename happens, so clearing it preserves recovery.
         std::fs::write(&journal, b"   \n").unwrap();
         std::fs::write(staged_restore_path(&db_path), b"pending").unwrap();
-        assert!(recover_interrupted_restore(&db_path).is_err());
-        std::fs::remove_file(staged_restore_path(&db_path)).unwrap();
         recover_interrupted_restore(&db_path).unwrap();
         assert!(!journal.exists());
+        assert!(staged_restore_path(&db_path).exists());
     }
 
     #[test]

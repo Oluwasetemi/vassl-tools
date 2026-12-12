@@ -359,9 +359,6 @@ pub fn open_connection(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-/// # Errors
-///
-/// Fails when the database cannot be read or written.
 /// Reads a raw key from the `settings` table.
 pub(crate) fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
     let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
@@ -370,6 +367,10 @@ pub(crate) fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>
 }
 
 /// Writes a raw key to the `settings` table.
+///
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub(crate) fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO settings (key, value) VALUES (?1, ?2) \
@@ -458,15 +459,39 @@ mod tests {
     #[test]
     fn a_panicking_job_fails_alone_and_the_worker_keeps_going() {
         let dir = tempfile::tempdir().unwrap();
-        let db = DbExecutor::open(dir.path().join("vassl.db")).unwrap();
+        let db_path = dir.path().join("vassl.db");
+        let db = DbExecutor::open(&db_path).unwrap();
+        block_on(db.submit(|conn| create_first_admin(conn, "admin", "secret123"))).unwrap();
+
         let panicked = db.submit(|conn| -> Result<()> {
             conn.execute_batch("BEGIN; INSERT INTO settings (key, value) VALUES ('x', 'y');")?;
             panic!("a bug in a job");
         });
         let err = block_on(panicked).unwrap_err();
         assert!(err.to_string().contains("nothing was saved"), "{err}");
-        let after = db.submit(|conn| get_setting(conn, "x"));
+
+        let after = db.submit(|conn| {
+            let user = session::require(conn, &[])?;
+            assert_eq!(user.username, "admin");
+            get_setting(conn, "x")
+        });
         assert_eq!(block_on(after).unwrap(), None);
+
+        // Also exercise the recovery helper directly on an open transaction.
+        let mut conn = open_connection(&dir.path().join("direct.db")).unwrap();
+        create_first_admin(&conn, "boss", "secret123").unwrap();
+        conn.execute_batch("BEGIN; INSERT INTO settings (key, value) VALUES ('k', 'v');")
+            .unwrap();
+        assert!(!conn.is_autocommit());
+        recover_panicked_connection(&mut conn, &dir.path().join("direct.db"));
+        assert!(conn.is_autocommit());
+        assert_eq!(get_setting(&conn, "k").unwrap(), None);
+        assert_eq!(
+            session::current_user(&conn)
+                .unwrap()
+                .map(|user| user.username),
+            Some("boss".to_owned())
+        );
     }
 
     #[test]
