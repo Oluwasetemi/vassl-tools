@@ -9,6 +9,10 @@ const PROJECT_COLUMNS: &str = "id, name, client_name, client_address, client_att
      vassl_contact, signedoff_date";
 
 /// A lookup list: any signed-in user may read it (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, or the database cannot be read or written.
 pub fn list_projects(conn: &Connection) -> Result<Vec<Project>> {
     session::require(conn, &[])?;
     let mut stmt = conn.prepare(&format!(
@@ -20,6 +24,10 @@ pub fn list_projects(conn: &Connection) -> Result<Vec<Project>> {
     Ok(rows)
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, or the database cannot be read or
+/// written.
 pub fn create_project(conn: &Connection, project: NewProject) -> Result<Project> {
     let project = project.normalized()?;
     write(conn, |conn| {
@@ -60,6 +68,10 @@ pub fn create_project(conn: &Connection, project: NewProject) -> Result<Project>
     })
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, or the database cannot be read or
+/// written.
 pub fn update_project(conn: &Connection, id: i64, project: NewProject) -> Result<Project> {
     let project = project.normalized()?;
     write(conn, |conn| {
@@ -95,6 +107,11 @@ pub fn update_project(conn: &Connection, id: i64, project: NewProject) -> Result
 
 /// Deletes a project with its quotations, as the old app did. Stock already taken for the
 /// project stays taken; those movements are kept and only lose the link to the project.
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, or the database cannot be read or
+/// written.
 pub fn delete_project(conn: &Connection, id: i64) -> Result<()> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Quotations, Permission::Delete])?;
@@ -132,6 +149,9 @@ pub fn delete_project(conn: &Connection, id: i64) -> Result<()> {
     })
 }
 
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn get_project(conn: &Connection, id: i64) -> Result<Project> {
     Ok(conn.query_row(
         &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE id = ?1"),

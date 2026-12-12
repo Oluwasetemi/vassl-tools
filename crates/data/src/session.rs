@@ -43,12 +43,20 @@ pub(crate) fn start(conn: &Connection, user_id: i64) -> Result<()> {
 }
 
 /// Ends the session on this connection. Later writes fail with [`AccessError::SignedOut`].
+///
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn sign_out(conn: &Connection) -> Result<()> {
     conn.execute("DELETE FROM temp.session_user", [])?;
     Ok(())
 }
 
 /// The signed-in user, re-read from `users` so a deactivated account loses access at once.
+///
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn current_user(conn: &Connection) -> Result<Option<AuthUser>> {
     let user_id: Option<i64> = conn
         .query_row(
@@ -74,6 +82,10 @@ pub(crate) fn require_authenticated(conn: &Connection) -> Result<AuthUser> {
 
 /// Fails unless an active user is signed in, has changed any temporary password, and holds
 /// every permission in `needed`.
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, or the database cannot be read or written.
 pub fn require(conn: &Connection, needed: &[Permission]) -> Result<AuthUser> {
     let user = require_authenticated(conn)?;
     if user.must_change_password {

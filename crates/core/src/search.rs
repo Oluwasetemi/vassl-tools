@@ -15,6 +15,7 @@ pub enum SearchTarget {
 }
 
 impl SearchTarget {
+    #[must_use]
     pub fn kind_label(self) -> &'static str {
         match self {
             Self::Product(_) => "Product",
@@ -74,6 +75,7 @@ fn rank(query: &str, fields: &[&str]) -> Option<Rank> {
 ///
 /// Exact and prefix matches come first; within a rank, products come before suppliers, projects
 /// and quotations, each in the order given. A blank query finds nothing.
+#[must_use]
 pub fn search(query: &str, sources: SearchSources<'_>) -> Vec<SearchHit> {
     let query = query.trim().to_lowercase();
     if query.is_empty() {

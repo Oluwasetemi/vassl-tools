@@ -6,6 +6,10 @@ use vassl_tools_core::{tables_with_kind_matching, AuditEntry, Permission};
 use crate::session::{self, AccessError};
 
 /// Records a change, attributed to the signed-in user. Fails when nobody is signed in.
+///
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn log_audit<T: Serialize>(
     conn: &Connection,
     table_name: &str,
@@ -132,6 +136,10 @@ pub fn list_audit(conn: &Connection, filter: &str, limit: usize) -> Result<Audit
 }
 
 /// The newest entry, for the status bar. Its old and new values are left out.
+///
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn latest_audit(conn: &Connection) -> Result<Option<AuditEntry>> {
     let mut stmt = conn.prepare(
         "SELECT id, table_name, record_id, action, changed_by, changed_at, NULL, NULL \

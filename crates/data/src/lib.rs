@@ -76,6 +76,7 @@ pub use suppliers::{
 
 /// Returns the default per-user database path.
 /// Where the app writes its daily log files: `<data_local_dir>/VASSL/logs`.
+#[must_use]
 pub fn logs_dir() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -83,6 +84,7 @@ pub fn logs_dir() -> PathBuf {
         .join("logs")
 }
 
+#[must_use]
 pub fn default_db_path() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -154,16 +156,28 @@ impl<T> Future for DbTask<T> {
 impl DbExecutor {
     /// Opens `path` on a new worker thread and waits until it is migrated and ready, so a broken
     /// database is reported here instead of failing silently later.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read or written.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::open_with_import(path, None).map(|(db, _)| db)
     }
 
     /// Opens the per-user database, importing the old app's data into it on first run.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read or written.
     pub fn open_default() -> Result<(Self, OpenReport)> {
         Self::open_with_import(default_db_path(), find_legacy_database())
     }
 
     /// Opens `path`, then imports `legacy` into it if it is empty.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read or written.
     pub fn open_with_import(
         path: impl AsRef<Path>,
         legacy: Option<PathBuf>,
@@ -278,6 +292,9 @@ fn db_thread(
     tracing::info!("database worker stopped");
 }
 
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn open_connection(path: &Path) -> Result<Connection> {
     let conn =
         Connection::open(path).with_context(|| format!("failed to open {}", path.display()))?;
@@ -288,12 +305,18 @@ pub fn open_connection(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
     let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
     let mut rows = stmt.query([key])?;
     Ok(rows.next()?.map(|row| row.get(0)).transpose()?)
 }
 
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO settings (key, value) VALUES (?1, ?2) \

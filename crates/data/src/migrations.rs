@@ -234,6 +234,11 @@ const MIGRATIONS: &[Migration] = &[
 
 /// Applies every pending migration, each inside its own transaction together with its
 /// `schema_migrations` row, so a crash can never leave a step half-applied or unrecorded.
+///
+/// # Errors
+///
+/// Fails when the input is refused (the message says why), or the database cannot be read or
+/// written.
 pub fn migrate(conn: &Connection) -> Result<()> {
     crate::session::init(conn)?;
     conn.execute_batch(BOOKKEEPING)?;

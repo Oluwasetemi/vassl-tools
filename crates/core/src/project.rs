@@ -32,6 +32,7 @@ impl ProjectStatus {
     pub const ALL: [Self; 3] = [Self::Active, Self::Completed, Self::Archived];
 
     /// The value stored in the database.
+    #[must_use]
     pub fn slug(self) -> &'static str {
         match self {
             Self::Active => "active",
@@ -40,10 +41,12 @@ impl ProjectStatus {
         }
     }
 
+    #[must_use]
     pub fn from_slug(slug: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|status| status.slug() == slug)
     }
 
+    #[must_use]
     pub fn label(self) -> &'static str {
         match self {
             Self::Active => "Active",
@@ -81,6 +84,10 @@ pub enum ProjectError {
 
 impl NewProject {
     /// Trims every field, turns blank optional fields into `None` and checks required ones.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the project name or client name is blank.
     pub fn normalized(mut self) -> Result<Self, ProjectError> {
         self.name = self.name.trim().to_owned();
         self.client_name = self.client_name.trim().to_owned();

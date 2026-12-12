@@ -27,6 +27,11 @@ fn acquisition_type_from_str(value: &str) -> AcquisitionType {
 }
 
 /// Records a stock movement typed in by a user. Withdrawals may not take more than is on hand.
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn create_stock_entry(conn: &Connection, entry: NewStockEntry) -> Result<StockEntry> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Inventory])?;
@@ -114,6 +119,10 @@ fn format_quantity(value: f64) -> String {
 }
 
 /// A lookup list: any signed-in user may read it (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, or the database cannot be read or written.
 pub fn list_stock_entries_for_product(
     conn: &Connection,
     product_id: i64,
@@ -129,6 +138,9 @@ pub fn list_stock_entries_for_product(
     Ok(entries)
 }
 
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn current_stock_for_product(conn: &Connection, product_id: i64) -> Result<f64> {
     Ok(conn.query_row(
         "SELECT COALESCE(SUM(quantity), 0) FROM stock_entries WHERE product_id = ?1",
@@ -139,6 +151,10 @@ pub fn current_stock_for_product(conn: &Connection, product_id: i64) -> Result<f
 
 /// Stock on hand for every product that has any movement, keyed by product id.
 /// A lookup list: any signed-in user may read it (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, or the database cannot be read or written.
 pub fn stock_on_hand(conn: &Connection) -> Result<HashMap<i64, f64>> {
     session::require(conn, &[])?;
     let mut stmt =
@@ -149,6 +165,9 @@ pub fn stock_on_hand(conn: &Connection) -> Result<HashMap<i64, f64>> {
     Ok(totals)
 }
 
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn get_stock_entry(conn: &Connection, id: i64) -> Result<StockEntry> {
     Ok(conn.query_row(
         &format!("SELECT {STOCK_COLUMNS} FROM stock_entries WHERE id = ?1"),

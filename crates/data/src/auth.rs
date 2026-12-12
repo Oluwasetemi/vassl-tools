@@ -24,6 +24,9 @@ pub struct NewUser {
     pub permissions: Permissions,
 }
 
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn hash_password(plain: &str) -> Result<String> {
     let salt = SaltString::generate(&mut OsRng);
     Argon2::default()
@@ -32,6 +35,7 @@ pub fn hash_password(plain: &str) -> Result<String> {
         .map_err(|err| anyhow::anyhow!("password hash failed: {err}"))
 }
 
+#[must_use]
 pub fn verify_password(plain: &str, hash: &str) -> bool {
     let Ok(parsed) = PasswordHash::new(hash) else {
         return false;
@@ -48,11 +52,19 @@ fn validate_password(password: &str) -> Result<()> {
     Ok(())
 }
 
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn user_count(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))?)
 }
 
 /// Every account, oldest first. Requires administrator rights.
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, or the database cannot be read or
+/// written.
 pub fn list_users(conn: &Connection) -> Result<Vec<AuthUser>> {
     session::require(conn, &[Permission::Admin])?;
     let mut stmt = conn.prepare(&format!("SELECT {USER_COLUMNS} FROM users ORDER BY id"))?;
@@ -105,7 +117,8 @@ fn sign_in_at(
         None => {
             // Spend the same hashing work as the found-user path so usernames cannot be probed.
             if let Some(dummy) = dummy_hash() {
-                verify_password(password, dummy);
+                // Only the time spent matters here, not the answer.
+                let _ = verify_password(password, dummy);
             }
             None
         }
@@ -207,6 +220,11 @@ fn dummy_hash() -> Option<&'static str> {
 }
 
 /// Creates the first administrator on an empty database and signs them in.
+///
+/// # Errors
+///
+/// Fails when the input is refused (the message says why), or the database cannot be read or
+/// written.
 pub fn create_first_admin(conn: &Connection, username: &str, password: &str) -> Result<AuthUser> {
     write(conn, |conn| {
         if user_count(conn)? > 0 {
@@ -231,6 +249,11 @@ pub fn create_first_admin(conn: &Connection, username: &str, password: &str) -> 
 
 /// Creates a user. Requires administrator rights. New staff accounts must change their
 /// temporary password at first sign-in.
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, or the database cannot be read or
+/// written.
 pub fn create_user(conn: &Connection, user: &NewUser) -> Result<AuthUser> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Admin])?;
@@ -293,6 +316,11 @@ fn insert_user(conn: &Connection, user: &NewUser, must_change_password: bool) ->
 }
 
 /// Changes a non-admin user's grants. Requires administrator rights.
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn update_user_permissions(
     conn: &Connection,
     id: i64,
@@ -330,6 +358,11 @@ pub fn update_user_permissions(
 }
 
 /// Activates or deactivates a non-admin user. Requires administrator rights.
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn set_user_status(conn: &Connection, id: i64, status: AccountStatus) -> Result<AuthUser> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Admin])?;
@@ -362,6 +395,11 @@ pub struct UserUpdate {
 
 /// Applies `update` to a non-admin account in one transaction: either all of it is saved or
 /// none. Requires administrator rights.
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn update_user(conn: &Connection, id: i64, update: &UserUpdate) -> Result<AuthUser> {
     write(conn, |conn| {
         let current = get_user(conn, id)?;
@@ -414,6 +452,11 @@ pub fn reset_password(conn: &Connection, id: i64, password: &str) -> Result<()> 
 }
 
 /// Changes the signed-in user's own password.
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, the input is refused (the message says why), or the database
+/// cannot be read or written.
 pub fn change_own_password(
     conn: &Connection,
     old_password: &str,
@@ -449,6 +492,9 @@ pub fn change_own_password(
     })
 }
 
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn get_user(conn: &Connection, id: i64) -> Result<AuthUser> {
     find_user(conn, id)?.with_context(|| format!("user {id} not found"))
 }

@@ -48,6 +48,7 @@ pub enum SettingsGroup {
 
 impl AppSettings {
     /// The saved exchange rate, or [`DEFAULT_EXCHANGE_RATE_JMD`] if it is not a positive number.
+    #[must_use]
     pub fn exchange_rate_jmd(&self) -> f64 {
         parse_number(&self.pricebook_usd_to_jmd_rate)
             .filter(|rate| *rate > 0.0)
@@ -55,6 +56,7 @@ impl AppSettings {
     }
 
     /// The saved GCT percentage, or [`DEFAULT_GCT_PERCENT`] if it is unreadable or negative.
+    #[must_use]
     pub fn gct_percent(&self) -> f64 {
         parse_number(&self.quotations_tax_rate)
             .filter(|gct| *gct >= 0.0)
@@ -62,6 +64,7 @@ impl AppSettings {
     }
 
     /// The saved validity in days, or [`DEFAULT_VALIDITY_DAYS`] if it is not a positive number.
+    #[must_use]
     pub fn validity_days(&self) -> i64 {
         self.quotations_validity_days
             .trim()
@@ -92,17 +95,26 @@ impl AppSettings {
     }
 
     /// Whether `group`'s fields are the same in both.
+    #[must_use]
     pub fn group_eq(&self, group: SettingsGroup, other: &AppSettings) -> bool {
         self.with_group(group, other) == *self
     }
 
     /// Checks only `group`'s fields.
+    ///
+    /// # Errors
+    ///
+    /// Fails when one of the group's values is missing, out of range or not finite.
     pub fn validate_group(&self, group: SettingsGroup) -> Result<(), InputError> {
         // Validate a copy whose other fields are the built-in defaults, which always pass.
         AppSettings::default().with_group(group, self).validate()
     }
 
     /// Checks every default the way the forms that use them would.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a value is missing, out of range or not finite.
     pub fn validate(&self) -> Result<(), InputError> {
         let number = |text: &str| text.trim().parse::<f64>().ok().filter(|v| v.is_finite());
         if self.pricebook_currency.trim().is_empty() {

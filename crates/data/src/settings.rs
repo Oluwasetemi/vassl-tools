@@ -7,6 +7,9 @@ use crate::{audit::log_audit, get_setting, session, set_setting, write};
 
 pub use vassl_tools_core::{AppSettings, SettingsGroup};
 
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
     let defaults = AppSettings::default();
     Ok(AppSettings {

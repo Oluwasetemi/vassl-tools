@@ -6,6 +6,10 @@ use vassl_tools_core::{duty_cost, selling_price, NewPriceEntry, Permission, Pric
 use crate::{audit::log_audit, session, write};
 
 /// A lookup list: any signed-in user may read it (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, or the database cannot be read or written.
 pub fn list_price_entries(conn: &Connection) -> Result<Vec<PriceEntry>> {
     session::require(conn, &[])?;
     let mut stmt = conn.prepare(
@@ -22,6 +26,10 @@ pub fn list_price_entries(conn: &Connection) -> Result<Vec<PriceEntry>> {
 }
 
 /// A lookup list: any signed-in user may read it (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, or the database cannot be read or written.
 pub fn list_price_entries_for_product(
     conn: &Connection,
     product_id: i64,
@@ -52,6 +60,10 @@ fn product_duty(conn: &Connection, entry: &NewPriceEntry) -> Result<f64> {
     Ok(duty_cost(entry.cost_price_usd, duty_percent))
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn create_price_entry(conn: &Connection, entry: NewPriceEntry) -> Result<PriceEntry> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Pricebook])?;
@@ -88,6 +100,10 @@ pub fn create_price_entry(conn: &Connection, entry: NewPriceEntry) -> Result<Pri
     })
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn update_price_entry(conn: &Connection, id: i64, entry: NewPriceEntry) -> Result<PriceEntry> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Pricebook, Permission::PriceEdit])?;
@@ -125,6 +141,10 @@ pub fn update_price_entry(conn: &Connection, id: i64, entry: NewPriceEntry) -> R
     })
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, or the database cannot be read or
+/// written.
 pub fn delete_price_entry(conn: &Connection, id: i64) -> Result<()> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Pricebook, Permission::Delete])?;
@@ -142,6 +162,9 @@ pub fn delete_price_entry(conn: &Connection, id: i64) -> Result<()> {
     })
 }
 
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn get_price_entry(conn: &Connection, id: i64) -> Result<PriceEntry> {
     Ok(conn.query_row(
         "SELECT id, product_id, quantity, cost_price_usd, duty_cost_usd, markup_percent, \

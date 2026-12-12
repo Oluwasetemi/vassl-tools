@@ -6,6 +6,10 @@ use vassl_tools_core::{NewProduct, Permission, Product};
 use crate::{audit::log_audit, session, unique_violation, write};
 
 /// A lookup list: any signed-in user may read it (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, or the database cannot be read or written.
 pub fn list_products(conn: &Connection) -> Result<Vec<Product>> {
     session::require(conn, &[])?;
     let mut stmt = conn.prepare(&format!(
@@ -19,6 +23,10 @@ pub fn list_products(conn: &Connection) -> Result<Vec<Product>> {
     Ok(products)
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn create_product(conn: &Connection, product: NewProduct) -> Result<Product> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Inventory])?;
@@ -65,6 +73,10 @@ pub fn create_product(conn: &Connection, product: NewProduct) -> Result<Product>
     })
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn update_product(conn: &Connection, id: i64, product: NewProduct) -> Result<Product> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Inventory])?;
@@ -102,6 +114,10 @@ pub fn update_product(conn: &Connection, id: i64, product: NewProduct) -> Result
     })
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, or the database cannot be read or
+/// written.
 pub fn delete_product(conn: &Connection, id: i64) -> Result<()> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Inventory, Permission::Delete])?;
@@ -162,6 +178,9 @@ pub fn delete_product(conn: &Connection, id: i64) -> Result<()> {
     })
 }
 
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn get_product(conn: &Connection, id: i64) -> Result<Product> {
     Ok(conn.query_row(
         &format!("SELECT {PRODUCT_COLUMNS} FROM products WHERE id = ?1"),

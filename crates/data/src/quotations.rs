@@ -18,6 +18,11 @@ const ITEM_COLUMNS: &str = "id, quotation_id, product_id, description, quantity,
      unit_price_usd, discount_percent, total_usd";
 
 /// Needs the Quotations permission (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, or the database cannot be read or
+/// written.
 pub fn list_quotations(conn: &Connection) -> Result<Vec<Quotation>> {
     session::require(conn, &[Permission::Quotations])?;
     let mut stmt = conn.prepare(&format!(
@@ -42,6 +47,10 @@ pub(crate) fn list_quotations_for_project(
     Ok(rows)
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn create_quotation(conn: &Connection, quote: NewQuotation) -> Result<Quotation> {
     write(conn, |conn| {
         let author = session::require(conn, &[Permission::Quotations])?;
@@ -85,6 +94,10 @@ pub fn create_quotation(conn: &Connection, quote: NewQuotation) -> Result<Quotat
     })
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn update_quotation(conn: &Connection, id: i64, quote: NewQuotation) -> Result<Quotation> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Quotations])?;
@@ -120,6 +133,10 @@ pub fn update_quotation(conn: &Connection, id: i64, quote: NewQuotation) -> Resu
     })
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, or the database cannot be read or
+/// written.
 pub fn delete_quotation(conn: &Connection, id: i64) -> Result<()> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Quotations, Permission::Delete])?;
@@ -140,6 +157,9 @@ pub fn delete_quotation(conn: &Connection, id: i64) -> Result<()> {
     })
 }
 
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn get_quotation(conn: &Connection, id: i64) -> Result<Quotation> {
     Ok(conn.query_row(
         &format!("SELECT {QUOTATION_COLUMNS} FROM quotations WHERE id = ?1"),
@@ -232,6 +252,10 @@ fn reference_sequence(prefix: &str, reference: &str) -> Option<u32> {
 
 /// Changes only the status, taking stock out on acceptance and putting it back when an accepted
 /// quotation is reopened or rejected.
+///
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn set_quotation_status(
     conn: &Connection,
     id: i64,
@@ -338,6 +362,10 @@ fn touch(conn: &Connection, quotation_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn add_quotation_item(conn: &Connection, item: NewQuotationItem) -> Result<QuotationItem> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Quotations])?;
@@ -376,6 +404,10 @@ pub fn add_quotation_item(conn: &Connection, item: NewQuotationItem) -> Result<Q
     })
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn update_quotation_item(
     conn: &Connection,
     id: i64,
@@ -418,6 +450,10 @@ pub fn update_quotation_item(
     })
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, or the database cannot be read or
+/// written.
 pub fn delete_quotation_item(conn: &Connection, id: i64) -> Result<()> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Quotations, Permission::Delete])?;
@@ -452,6 +488,10 @@ pub(crate) fn items_for_product(conn: &Connection, product_id: i64) -> Result<Ve
     Ok(items)
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, or the database cannot be read or
+/// written.
 pub fn list_quotation_items(conn: &Connection, quotation_id: i64) -> Result<Vec<QuotationItem>> {
     session::require(conn, &[Permission::Quotations])?;
     let mut stmt = conn.prepare(&format!(
@@ -463,6 +503,9 @@ pub fn list_quotation_items(conn: &Connection, quotation_id: i64) -> Result<Vec<
     Ok(rows)
 }
 
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn get_quotation_item(conn: &Connection, id: i64) -> Result<QuotationItem> {
     Ok(conn.query_row(
         &format!("SELECT {ITEM_COLUMNS} FROM quotation_items WHERE id = ?1"),

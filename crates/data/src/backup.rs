@@ -11,6 +11,11 @@ use crate::session;
 
 /// Writes a consistent, compacted copy of the open database to `dest`. Requires administrator
 /// rights, because the copy holds everything, password hashes included.
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, or the database cannot be read or
+/// written.
 pub fn backup_database(conn: &Connection, dest: &Path) -> Result<()> {
     session::require(conn, &[Permission::Admin])?;
     if let Some(live) = conn.path().filter(|path| !path.is_empty()) {
@@ -45,6 +50,7 @@ pub fn backup_database(conn: &Connection, dest: &Path) -> Result<()> {
 }
 
 /// Where a database chosen for restore waits until the next start.
+#[must_use]
 pub fn staged_restore_path(db_path: &Path) -> PathBuf {
     with_suffix(db_path, ".restore")
 }
@@ -67,6 +73,11 @@ pub struct DatabaseLock {
 
 impl DatabaseLock {
     /// Takes the lock for `db_path`, or fails if another process holds it.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the input is refused (the message says why), or the database cannot be read or
+    /// written.
     pub fn acquire(db_path: &Path) -> Result<Self> {
         let path = with_suffix(db_path, ".lock");
         let file = std::fs::OpenOptions::new()
@@ -255,6 +266,11 @@ fn validate_staged_file(path: &Path) -> Result<()> {
 /// Checks that `source` is a VASSL Tools database (or an old VASSL one), prepares a validated
 /// single-file snapshot (converting legacy schemas via `legacy::import`), and stages it beside
 /// `db_path` to replace it at the next start. Requires administrator rights.
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn stage_restore(conn: &Connection, source: &Path, db_path: &Path) -> Result<()> {
     session::require(conn, &[Permission::Admin])?;
     refuse_live_target(
@@ -345,6 +361,10 @@ fn unique_backup_prefix(db_path: &Path) -> PathBuf {
 ///
 /// The caller must hold the [`DatabaseLock`] for `db_path`. A swap interrupted by a crash or
 /// power cut is recovered first, from its journal.
+///
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn apply_staged_restore(db_path: &Path) -> Result<Option<PathBuf>> {
     recover_interrupted_restore(db_path)?;
     let staged = staged_restore_path(db_path);
