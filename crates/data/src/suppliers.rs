@@ -1,8 +1,8 @@
 use anyhow::Result;
 use rusqlite::{params, Connection};
-use vassl_tools_core::{NewSupplier, Supplier};
+use vassl_tools_core::{NewSupplier, Permission, Supplier};
 
-use crate::audit::log_audit;
+use crate::{audit::log_audit, session, write};
 
 pub fn list_suppliers(conn: &Connection) -> Result<Vec<Supplier>> {
     let mut stmt = conn.prepare(
@@ -29,67 +29,81 @@ pub fn list_suppliers(conn: &Connection) -> Result<Vec<Supplier>> {
 }
 
 pub fn create_supplier(conn: &Connection, supplier: NewSupplier) -> Result<Supplier> {
-    let created_at = chrono::Utc::now().to_rfc3339();
-    conn.execute(
-        "INSERT INTO suppliers (name, contact_person, email, phone, address, notes, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        params![
-            supplier.name,
-            supplier.contact_person,
-            supplier.email,
-            supplier.phone,
-            supplier.address,
-            supplier.notes,
-            created_at,
-        ],
-    )?;
+    write(conn, |conn| {
+        session::require(conn, &[])?;
+        let created_at = chrono::Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO suppliers (name, contact_person, email, phone, address, notes, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                supplier.name,
+                supplier.contact_person,
+                supplier.email,
+                supplier.phone,
+                supplier.address,
+                supplier.notes,
+                created_at,
+            ],
+        )?;
 
-    let id = conn.last_insert_rowid();
-    let created = get_supplier(conn, id)?;
-    log_audit(
-        conn,
-        "suppliers",
-        id,
-        "create",
-        Option::<&Supplier>::None,
-        Some(&created),
-    )?;
-    Ok(created)
+        let id = conn.last_insert_rowid();
+        let created = get_supplier(conn, id)?;
+        log_audit(
+            conn,
+            "suppliers",
+            id,
+            "create",
+            Option::<&Supplier>::None,
+            Some(&created),
+        )?;
+        Ok(created)
+    })
 }
 
 pub fn update_supplier(conn: &Connection, id: i64, supplier: NewSupplier) -> Result<Supplier> {
-    let old = get_supplier(conn, id)?;
-    conn.execute(
-        "UPDATE suppliers SET name = ?1, contact_person = ?2, email = ?3, phone = ?4, \
-         address = ?5, notes = ?6 WHERE id = ?7",
-        params![
-            supplier.name,
-            supplier.contact_person,
-            supplier.email,
-            supplier.phone,
-            supplier.address,
-            supplier.notes,
-            id,
-        ],
-    )?;
+    write(conn, |conn| {
+        session::require(conn, &[])?;
+        let old = get_supplier(conn, id)?;
+        conn.execute(
+            "UPDATE suppliers SET name = ?1, contact_person = ?2, email = ?3, phone = ?4, \
+             address = ?5, notes = ?6 WHERE id = ?7",
+            params![
+                supplier.name,
+                supplier.contact_person,
+                supplier.email,
+                supplier.phone,
+                supplier.address,
+                supplier.notes,
+                id,
+            ],
+        )?;
 
-    let updated = get_supplier(conn, id)?;
-    log_audit(conn, "suppliers", id, "update", Some(&old), Some(&updated))?;
-    Ok(updated)
+        let updated = get_supplier(conn, id)?;
+        log_audit(conn, "suppliers", id, "update", Some(&old), Some(&updated))?;
+        Ok(updated)
+    })
 }
 
 pub fn delete_supplier(conn: &Connection, id: i64) -> Result<()> {
-    let old = get_supplier(conn, id)?;
-    conn.execute("DELETE FROM suppliers WHERE id = ?1", [id])?;
-    log_audit(
-        conn,
-        "suppliers",
-        id,
-        "delete",
-        Some(&old),
-        Option::<&Supplier>::None,
-    )?;
-    Ok(())
+    write(conn, |conn| {
+        session::require(conn, &[Permission::Delete])?;
+        let old = get_supplier(conn, id)?;
+        // Products keep existing without a preferred supplier rather than blocking the delete.
+        conn.execute(
+            "UPDATE products SET preferred_supplier_id = NULL WHERE preferred_supplier_id = ?1",
+            [id],
+        )?;
+        conn.execute("DELETE FROM suppliers WHERE id = ?1", [id])?;
+        log_audit(
+            conn,
+            "suppliers",
+            id,
+            "delete",
+            Some(&old),
+            Option::<&Supplier>::None,
+        )?;
+        Ok(())
+    })
 }
 
 pub fn get_supplier(conn: &Connection, id: i64) -> Result<Supplier> {
@@ -112,53 +126,14 @@ pub fn get_supplier(conn: &Connection, id: i64) -> Result<Supplier> {
     )?)
 }
 
-pub fn seed_demo_suppliers_if_empty(conn: &Connection) -> Result<()> {
-    let count: i64 = conn.query_row("SELECT COUNT(*) FROM suppliers", [], |row| row.get(0))?;
-    if count > 0 {
-        return Ok(());
-    }
-
-    for supplier in [
-        NewSupplier {
-            name: "Sony Electronics".into(),
-            contact_person: Some("Procurement Desk".into()),
-            email: Some("orders@sony.example".into()),
-            phone: Some("+1 555 0100".into()),
-            address: None,
-            notes: Some("Primary camera supplier".into()),
-        },
-        NewSupplier {
-            name: "Axis Distribution".into(),
-            contact_person: Some("Regional Sales".into()),
-            email: Some("sales@axis.example".into()),
-            phone: Some("+1 555 0180".into()),
-            address: None,
-            notes: Some("Network hardware and NVRs".into()),
-        },
-        NewSupplier {
-            name: "CablePro".into(),
-            contact_person: None,
-            email: Some("quotes@cablepro.example".into()),
-            phone: None,
-            address: None,
-            notes: Some("Cabling and accessories".into()),
-        },
-    ] {
-        create_supplier(conn, supplier)?;
-    }
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::migrate;
+    use crate::test_support::signed_in_conn;
 
     #[test]
     fn supplier_crud_roundtrip() {
-        let conn = Connection::open_in_memory().unwrap();
-        migrate(&conn).unwrap();
+        let conn = signed_in_conn();
 
         create_supplier(
             &conn,
@@ -196,5 +171,52 @@ mod tests {
 
         delete_supplier(&conn, updated.id).unwrap();
         assert!(list_suppliers(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn deleting_a_preferred_supplier_unlinks_its_products() {
+        use crate::{create_product, get_product};
+        use vassl_tools_core::NewProduct;
+
+        let conn = signed_in_conn();
+        let supplier = create_supplier(
+            &conn,
+            NewSupplier {
+                name: "Acme".into(),
+                contact_person: None,
+                email: None,
+                phone: None,
+                address: None,
+                notes: None,
+            },
+        )
+        .unwrap();
+        let product = create_product(
+            &conn,
+            NewProduct {
+                sku: "CAM-1".into(),
+                name: "IP Camera".into(),
+                category: None,
+                unit: "pcs".into(),
+                min_stock_level: 0.0,
+                description: None,
+                notes: None,
+                preferred_supplier_id: Some(supplier.id),
+                model_number: None,
+                part_number: None,
+                duty_percent: 0.0,
+                end_of_life: false,
+                replacement: None,
+            },
+        )
+        .unwrap();
+
+        delete_supplier(&conn, supplier.id).unwrap();
+        assert_eq!(
+            get_product(&conn, product.id)
+                .unwrap()
+                .preferred_supplier_id,
+            None
+        );
     }
 }

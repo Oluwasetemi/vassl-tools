@@ -1,5 +1,7 @@
 mod app;
+mod collection;
 mod components;
+mod session_view;
 mod theme;
 
 pub use app::{ActivityTone, AppState, Section};
@@ -13,6 +15,7 @@ use gpui_component::{
     form::{field, v_form},
     h_flex,
     input::{Input, InputState},
+    notification::Notification,
     scroll::ScrollableElement as _,
     sidebar::{
         Sidebar, SidebarCollapsible, SidebarFooter, SidebarHeader, SidebarMenu, SidebarMenuItem,
@@ -21,46 +24,78 @@ use gpui_component::{
     status_bar::StatusBar,
     table::{Table, TableBody, TableCell, TableHead, TableHeader, TableRow},
     tag::Tag,
-    v_flex, Icon, IconName, Placement, Root as ComponentRoot, WindowExt as _,
+    v_flex, Disableable as _, Icon, IconName, Placement, Root as ComponentRoot, Sizable as _,
+    WindowExt as _,
 };
-use std::sync::mpsc::Receiver;
 
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use vassl_tools_core::{
-    AcquisitionType, AuditEntry, NewPriceEntry, NewProduct, NewQuotation, NewStockEntry,
-    NewSupplier, PriceEntry, Product, Project, Quotation, QuotationStatus, Supplier,
+    AcquisitionType, AuditEntry, AuthUser, NewPriceEntry, NewProduct, NewQuotation, NewStockEntry,
+    NewSupplier, Permission, PriceEntry, Product, Project, Quotation, QuotationStatus, Supplier,
 };
 use vassl_tools_data::{
-    create_price_entry, create_product, create_quotation, create_stock_entry, create_supplier,
-    delete_price_entry, delete_product, delete_quotation, delete_supplier, ensure_general_project,
-    latest_audit, list_price_entries, list_products, list_projects, list_quotations,
-    list_suppliers, load_app_settings, next_quotation_reference, save_app_settings,
-    update_price_entry, update_product, update_quotation, update_supplier, AppSettings, DbExecutor,
+    change_own_password, create_first_admin, create_price_entry, create_product, create_quotation,
+    create_stock_entry, create_supplier, delete_price_entry, delete_product, delete_quotation,
+    delete_supplier, ensure_general_project, latest_audit, list_price_entries, list_products,
+    list_projects, list_quotations, list_suppliers, load_app_settings, next_quotation_reference,
+    save_app_settings, sign_in, sign_out, update_price_entry, update_product, update_quotation,
+    update_supplier, user_count, AppSettings, Connection, DbExecutor, LegacyImport, OpenReport,
 };
+
+use collection::{keep_selection, Collection};
+use session_view::{auth_screen, validate, AuthForm, AuthMode, AuthRequest};
+
+/// Everything loaded from the database for the signed-in user.
+#[derive(Default)]
+pub(crate) struct Workspace {
+    suppliers: Collection<Supplier>,
+    products: Collection<Product>,
+    price_entries: Collection<PriceEntry>,
+    quotations: Collection<Quotation>,
+    projects: Collection<Project>,
+    latest_audit: Option<AuditEntry>,
+}
+
+impl Workspace {
+    fn collection_error(&self, section: Section) -> Option<&str> {
+        match section {
+            Section::Suppliers => self.suppliers.error.as_deref(),
+            Section::Inventory => self.products.error.as_deref(),
+            Section::Pricebook => self.price_entries.error.as_deref(),
+            Section::Quotations => self.quotations.error.as_deref(),
+            Section::Home | Section::Settings => None,
+        }
+    }
+
+    fn collection_loading(&self, section: Section) -> bool {
+        match section {
+            Section::Suppliers => self.suppliers.loading && self.suppliers.items.is_empty(),
+            Section::Inventory => self.products.loading && self.products.items.is_empty(),
+            Section::Pricebook => self.price_entries.loading && self.price_entries.items.is_empty(),
+            Section::Quotations => self.quotations.loading && self.quotations.items.is_empty(),
+            Section::Home | Section::Settings => false,
+        }
+    }
+}
+
+/// How the database came up, as handed over by the desktop shell.
+pub type Startup = Result<(DbExecutor, OpenReport)>;
 
 pub struct RootView {
     state: AppState,
     theme: Theme,
-    _db: Option<DbExecutor>,
-    suppliers: Vec<Supplier>,
-    products: Vec<Product>,
-    price_entries: Vec<PriceEntry>,
-    quotations: Vec<Quotation>,
-    projects: Vec<Project>,
-    suppliers_rx: Option<Receiver<Result<Vec<Supplier>>>>,
-    products_rx: Option<Receiver<Result<Vec<Product>>>>,
-    price_entries_rx: Option<Receiver<Result<Vec<PriceEntry>>>>,
-    quotations_rx: Option<Receiver<Result<Vec<Quotation>>>>,
-    projects_rx: Option<Receiver<Result<Vec<Project>>>>,
-    audit_rx: Option<Receiver<Result<Option<AuditEntry>>>>,
-    settings_rx: Option<Receiver<Result<AppSettings>>>,
-    settings_save_rx: Option<Receiver<Result<AppSettings>>>,
-    suppliers_error: Option<String>,
-    latest_audit: Option<AuditEntry>,
+    db: Option<DbExecutor>,
+    startup_error: Option<String>,
+    legacy_import: Option<LegacyImport>,
+    session: Option<AuthUser>,
+    auth: AuthForm,
+    data: Workspace,
     selected_supplier_id: Option<i64>,
     selected_product_id: Option<i64>,
     selected_price_entry_id: Option<i64>,
     selected_quotation_id: Option<i64>,
+    /// A form save is in flight; its form stays open until the worker answers.
+    form_saving: bool,
     supplier_form_open: bool,
     supplier_editing_id: Option<i64>,
     supplier_delete_confirm: bool,
@@ -81,7 +116,6 @@ pub struct RootView {
     quotation_editing_id: Option<i64>,
     quotation_delete_confirm: bool,
     quotation_form_error: Option<String>,
-    settings_form_open: bool,
     settings_form_error: Option<String>,
     product_sku: Entity<InputState>,
     product_name: Entity<InputState>,
@@ -115,8 +149,6 @@ pub struct RootView {
     quotation_discount: Entity<InputState>,
     quotation_gct: Entity<InputState>,
     quotation_validity: Entity<InputState>,
-    quotation_created_by: Entity<InputState>,
-    settings_current_user: Entity<InputState>,
     settings_currency: Entity<InputState>,
     settings_rate: Entity<InputState>,
     settings_margin: Entity<InputState>,
@@ -133,45 +165,26 @@ pub struct RootView {
 }
 
 impl RootView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let db = DbExecutor::open_default().ok();
-        let suppliers_rx = db.as_ref().map(|db| db.submit(|conn| list_suppliers(conn)));
-        let products_rx = db.as_ref().map(|db| db.submit(|conn| list_products(conn)));
-        let price_entries_rx = db
-            .as_ref()
-            .map(|db| db.submit(|conn| list_price_entries(conn)));
-        let quotations_rx = db
-            .as_ref()
-            .map(|db| db.submit(|conn| list_quotations(conn)));
-        let projects_rx = db.as_ref().map(|db| db.submit(|conn| list_projects(conn)));
-        let audit_rx = db.as_ref().map(|db| db.submit(|conn| latest_audit(conn)));
-        let settings_rx = db
-            .as_ref()
-            .map(|db| db.submit(|conn| load_app_settings(conn)));
+    pub fn new(startup: Startup, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (db, startup_error, legacy_import) = match startup {
+            Ok((db, report)) => (Some(db), None, Some(report.legacy_import)),
+            Err(err) => (None, Some(format!("{err:#}")), None),
+        };
 
-        Self {
+        let mut view = Self {
             state: AppState::new(),
             theme: Theme::groknight(),
-            _db: db,
-            suppliers: Vec::new(),
-            products: Vec::new(),
-            price_entries: Vec::new(),
-            quotations: Vec::new(),
-            projects: Vec::new(),
-            suppliers_rx,
-            products_rx,
-            price_entries_rx,
-            quotations_rx,
-            projects_rx,
-            audit_rx,
-            settings_rx,
-            settings_save_rx: None,
-            suppliers_error: None,
-            latest_audit: None,
+            db,
+            startup_error,
+            legacy_import,
+            session: None,
+            auth: AuthForm::new(window, cx),
+            data: Workspace::default(),
             selected_supplier_id: None,
             selected_product_id: None,
             selected_price_entry_id: None,
             selected_quotation_id: None,
+            form_saving: false,
             supplier_form_open: false,
             supplier_editing_id: None,
             supplier_delete_confirm: false,
@@ -192,7 +205,6 @@ impl RootView {
             quotation_editing_id: None,
             quotation_delete_confirm: false,
             quotation_form_error: None,
-            settings_form_open: false,
             settings_form_error: None,
             product_sku: cx.new(|cx| InputState::new(window, cx).placeholder("SKU")),
             product_name: cx.new(|cx| InputState::new(window, cx).placeholder("Product name")),
@@ -236,10 +248,6 @@ impl RootView {
             quotation_discount: cx.new(|cx| InputState::new(window, cx).default_value("0.0")),
             quotation_gct: cx.new(|cx| InputState::new(window, cx).default_value("15.0")),
             quotation_validity: cx.new(|cx| InputState::new(window, cx).default_value("30")),
-            quotation_created_by: cx
-                .new(|cx| InputState::new(window, cx).default_value("Operations")),
-            settings_current_user: cx
-                .new(|cx| InputState::new(window, cx).default_value("Operations")),
             settings_currency: cx.new(|cx| InputState::new(window, cx).default_value("USD")),
             settings_rate: cx.new(|cx| InputState::new(window, cx).default_value("157.50")),
             settings_margin: cx.new(|cx| InputState::new(window, cx).default_value("30")),
@@ -257,10 +265,342 @@ impl RootView {
                 .new(|cx| InputState::new(window, cx).placeholder("orders@example.com")),
             supplier_phone: cx.new(|cx| InputState::new(window, cx).placeholder("+1 555 0100")),
             supplier_notes: cx.new(|cx| InputState::new(window, cx).placeholder("Notes")),
+        };
+
+        view.run_db(
+            window,
+            cx,
+            |conn| user_count(conn),
+            |this, result, window, cx| match result {
+                Ok(0) => this.auth.show(AuthMode::Setup, window, cx),
+                Ok(_) => this.auth.show(AuthMode::SignIn, window, cx),
+                Err(err) => this.startup_error = Some(format!("{err:#}")),
+            },
+        );
+        view
+    }
+}
+
+// Database plumbing.
+impl RootView {
+    /// Runs `job` on the database worker and hands its result to `done` on the UI thread, then
+    /// re-renders. This is the only way views talk to the database.
+    fn run_db<T, J, D>(&mut self, window: &mut Window, cx: &mut Context<Self>, job: J, done: D)
+    where
+        T: Send + 'static,
+        J: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+        D: FnOnce(&mut Self, Result<T>, &mut Window, &mut Context<Self>) + 'static,
+    {
+        let Some(db) = &self.db else {
+            done(
+                self,
+                Err(anyhow!("The database is not available.")),
+                window,
+                cx,
+            );
+            cx.notify();
+            return;
+        };
+        let task = db.submit(job);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            // The view may have closed while the job ran; then there is nothing left to update.
+            this.update_in(cx, |this, window, cx| {
+                done(this, result, window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn notify_error(window: &mut Window, title: &str, err: &anyhow::Error, cx: &mut Context<Self>) {
+        window.push_notification(
+            Notification::error(format!("{err:#}")).title(title.to_owned()),
+            cx,
+        );
+    }
+
+    fn refresh_latest_audit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_db(
+            window,
+            cx,
+            |conn| latest_audit(conn),
+            |this, result, _, _| {
+                // The status bar is informational; a failed read just keeps the previous entry.
+                if let Ok(entry) = result {
+                    this.data.latest_audit = entry;
+                }
+            },
+        );
+    }
+
+    fn apply_suppliers(&mut self, result: Result<Vec<Supplier>>) {
+        self.data.suppliers.finish(result);
+        keep_selection(
+            &mut self.selected_supplier_id,
+            &self.data.suppliers.items,
+            |supplier| supplier.id,
+        );
+    }
+
+    fn apply_products(&mut self, result: Result<Vec<Product>>) {
+        self.data.products.finish(result);
+        keep_selection(
+            &mut self.selected_product_id,
+            &self.data.products.items,
+            |product| product.id,
+        );
+    }
+
+    fn apply_price_entries(&mut self, result: Result<Vec<PriceEntry>>) {
+        self.data.price_entries.finish(result);
+        keep_selection(
+            &mut self.selected_price_entry_id,
+            &self.data.price_entries.items,
+            |entry| entry.id,
+        );
+    }
+
+    fn apply_quotations(&mut self, result: Result<Vec<Quotation>>) {
+        self.data.quotations.finish(result);
+        keep_selection(
+            &mut self.selected_quotation_id,
+            &self.data.quotations.items,
+            |quotation| quotation.id,
+        );
+    }
+
+    fn reload_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        match section {
+            Section::Suppliers => {
+                self.data.suppliers.start_loading();
+                self.run_db(
+                    window,
+                    cx,
+                    |conn| list_suppliers(conn),
+                    |this, result, _, _| this.apply_suppliers(result),
+                );
+            }
+            Section::Inventory => {
+                self.data.products.start_loading();
+                self.run_db(
+                    window,
+                    cx,
+                    |conn| list_products(conn),
+                    |this, result, _, _| this.apply_products(result),
+                );
+            }
+            Section::Pricebook => {
+                self.data.price_entries.start_loading();
+                self.run_db(
+                    window,
+                    cx,
+                    |conn| list_price_entries(conn),
+                    |this, result, _, _| this.apply_price_entries(result),
+                );
+            }
+            Section::Quotations => {
+                self.data.quotations.start_loading();
+                self.run_db(
+                    window,
+                    cx,
+                    |conn| list_quotations(conn),
+                    |this, result, _, _| this.apply_quotations(result),
+                );
+                self.data.projects.start_loading();
+                self.run_db(
+                    window,
+                    cx,
+                    |conn| list_projects(conn),
+                    |this, result, _, _| this.data.projects.finish(result),
+                );
+            }
+            Section::Home | Section::Settings => {}
+        }
+    }
+
+    /// Loads everything the signed-in user can see.
+    fn load_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for section in Section::ALL {
+            let visible = self
+                .session
+                .as_ref()
+                .is_some_and(|user| section.is_visible_to(user));
+            // Products back the price book and quotation views too.
+            if visible || section == Section::Inventory {
+                self.reload_section(section, window, cx);
+            }
+        }
+        self.run_db(
+            window,
+            cx,
+            |conn| load_app_settings(conn),
+            |this, result, window, cx| match result {
+                Ok(settings) => this.apply_settings(settings, window, cx),
+                Err(err) => this.settings_form_error = Some(format!("{err:#}")),
+            },
+        );
+        self.refresh_latest_audit(window, cx);
+    }
+}
+
+// Session.
+impl RootView {
+    pub(crate) fn submit_auth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.auth.busy {
+            return;
+        }
+        let request = match self
+            .auth
+            .fields(cx, |fields| validate(self.auth.mode, fields))
+        {
+            Ok(request) => request,
+            Err(message) => {
+                self.auth.error = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        self.auth.busy = true;
+        self.auth.error = None;
+        cx.notify();
+
+        match request {
+            AuthRequest::CreateAdmin { username, password } => self.run_db(
+                window,
+                cx,
+                move |conn| create_first_admin(conn, &username, &password).map(Some),
+                Self::finish_sign_in,
+            ),
+            AuthRequest::SignIn { username, password } => self.run_db(
+                window,
+                cx,
+                move |conn| sign_in(conn, &username, &password),
+                Self::finish_sign_in,
+            ),
+            AuthRequest::ChangePassword { current, new } => self.run_db(
+                window,
+                cx,
+                move |conn| change_own_password(conn, &current, &new),
+                |this, result, window, cx| {
+                    this.auth.busy = false;
+                    match result {
+                        Ok(user) => {
+                            let first_entry = this.session.is_none()
+                                || this.auth.mode == (AuthMode::ChangePassword { forced: true });
+                            this.session = Some(user);
+                            this.auth.clear_secrets(window, cx);
+                            this.auth.mode = AuthMode::SignIn;
+                            window.push_notification(
+                                Notification::success("Your password was changed."),
+                                cx,
+                            );
+                            if first_entry {
+                                this.enter_workspace(window, cx);
+                            }
+                        }
+                        Err(err) => this.auth.error = Some(format!("{err:#}")),
+                    }
+                },
+            ),
+        }
+    }
+
+    fn finish_sign_in(
+        &mut self,
+        result: Result<Option<AuthUser>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.auth.busy = false;
+        match result {
+            Ok(Some(user)) => {
+                let must_change = user.must_change_password;
+                self.session = Some(user);
+                if must_change {
+                    self.auth
+                        .show(AuthMode::ChangePassword { forced: true }, window, cx);
+                } else {
+                    self.auth.clear_secrets(window, cx);
+                    self.enter_workspace(window, cx);
+                }
+            }
+            Ok(None) => {
+                self.auth.error = Some("That username and password do not match.".into());
+                self.auth.clear_secrets(window, cx);
+            }
+            Err(err) => self.auth.error = Some(format!("{err:#}")),
+        }
+    }
+
+    fn enter_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The import notice only matters until the first successful sign-in.
+        self.legacy_import = None;
+        if let Some(user) = &self.session {
+            self.state.restrict_to(user);
+        }
+        self.load_workspace(window, cx);
+    }
+
+    pub(crate) fn sign_out(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_db(
+            window,
+            cx,
+            |conn| sign_out(conn),
+            |this, result, window, cx| {
+                if let Err(err) = result {
+                    Self::notify_error(window, "Could not sign out", &err, cx);
+                    return;
+                }
+                this.session = None;
+                this.data = Workspace::default();
+                this.selected_supplier_id = None;
+                this.selected_product_id = None;
+                this.selected_price_entry_id = None;
+                this.selected_quotation_id = None;
+                this.close_all_forms();
+                this.auth.show(AuthMode::SignIn, window, cx);
+            },
+        );
+    }
+
+    fn open_password_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.auth
+            .show(AuthMode::ChangePassword { forced: false }, window, cx);
+    }
+
+    pub(crate) fn close_password_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.auth.clear_secrets(window, cx);
+        self.auth.error = None;
+        self.auth.mode = AuthMode::SignIn;
+        cx.notify();
+    }
+
+    fn close_all_forms(&mut self) {
+        self.form_saving = false;
+        self.supplier_form_open = false;
+        self.product_form_open = false;
+        self.stock_form_open = false;
+        self.price_form_open = false;
+        self.quotation_form_open = false;
+        self.supplier_delete_confirm = false;
+        self.product_delete_confirm = false;
+        self.price_delete_confirm = false;
+        self.quotation_delete_confirm = false;
+    }
+
+    /// The credential screen to show instead of the workspace, if any.
+    fn auth_gate(&self) -> Option<AuthMode> {
+        match (&self.session, self.auth.mode) {
+            (None, mode) => Some(mode),
+            (Some(_), mode @ AuthMode::ChangePassword { .. }) => Some(mode),
+            (Some(_), _) => None,
         }
     }
 }
 
+// Forms.
 impl RootView {
     fn input_value(input: &Entity<InputState>, cx: &mut Context<Self>) -> String {
         input.read(cx).value().trim().to_string()
@@ -269,6 +609,15 @@ impl RootView {
     fn optional_input_value(input: &Entity<InputState>, cx: &mut Context<Self>) -> Option<String> {
         let value = Self::input_value(input, cx);
         (!value.is_empty()).then_some(value)
+    }
+
+    /// Marks a save as started. Returns false while another save is still running.
+    fn begin_save(&mut self) -> bool {
+        if self.form_saving {
+            return false;
+        }
+        self.form_saving = true;
+        true
     }
 
     fn clear_supplier_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -284,29 +633,28 @@ impl RootView {
         self.supplier_form_error = None;
     }
 
-    fn refresh_latest_audit(&mut self) {
-        if let Some(db) = &self._db {
-            self.audit_rx = Some(db.submit(|conn| latest_audit(conn)));
-        }
-    }
-
-    fn delete_selected_supplier(&mut self) {
+    fn delete_selected_supplier(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected_supplier_id else {
             return;
         };
-
-        if let Some(db) = &self._db {
-            self.suppliers_rx = Some(db.submit(move |conn| {
+        self.run_db(
+            window,
+            cx,
+            move |conn| {
                 delete_supplier(conn, id)?;
                 list_suppliers(conn)
-            }));
-            self.audit_rx = Some(db.submit(|conn| latest_audit(conn)));
-            self.selected_supplier_id = None;
-            self.supplier_delete_confirm = false;
-            self.suppliers_error = None;
-        } else {
-            self.suppliers_error = Some("Database worker is not available".into());
-        }
+            },
+            |this, result, window, cx| {
+                this.supplier_delete_confirm = false;
+                match result {
+                    Ok(suppliers) => {
+                        this.apply_suppliers(Ok(suppliers));
+                        this.refresh_latest_audit(window, cx);
+                    }
+                    Err(err) => Self::notify_error(window, "Could not delete supplier", &err, cx),
+                }
+            },
+        );
     }
 
     fn submit_supplier_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -324,25 +672,35 @@ impl RootView {
             address: None,
             notes: Self::optional_input_value(&self.supplier_notes, cx),
         };
-
-        if let Some(db) = &self._db {
-            let editing_id = self.supplier_editing_id;
-            self.suppliers_rx = Some(db.submit(move |conn| {
+        if !self.begin_save() {
+            return;
+        }
+        let editing_id = self.supplier_editing_id;
+        self.run_db(
+            window,
+            cx,
+            move |conn| {
                 if let Some(id) = editing_id {
                     update_supplier(conn, id, supplier)?;
                 } else {
                     create_supplier(conn, supplier)?;
                 }
                 list_suppliers(conn)
-            }));
-            self.audit_rx = Some(db.submit(|conn| latest_audit(conn)));
-            self.suppliers_error = None;
-            self.supplier_form_open = false;
-            self.supplier_editing_id = None;
-            self.clear_supplier_form(window, cx);
-        } else {
-            self.supplier_form_error = Some("Database worker is not available".into());
-        }
+            },
+            |this, result, window, cx| {
+                this.form_saving = false;
+                match result {
+                    Ok(suppliers) => {
+                        this.apply_suppliers(Ok(suppliers));
+                        this.supplier_form_open = false;
+                        this.supplier_editing_id = None;
+                        this.clear_supplier_form(window, cx);
+                        this.refresh_latest_audit(window, cx);
+                    }
+                    Err(err) => this.supplier_form_error = Some(format!("{err:#}")),
+                }
+            },
+        );
     }
 
     fn clear_product_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -380,7 +738,9 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         let Some(product) = self
+            .data
             .products
+            .items
             .iter()
             .find(|product| product.id == product_id)
         else {
@@ -477,6 +837,9 @@ impl RootView {
             );
             return;
         }
+        let editing_id = self.product_editing_id;
+        // Keep fields this form does not edit yet instead of resetting them on every save.
+        let existing = editing_id.and_then(|id| self.data.products.find(|p| p.id == id));
         let product = NewProduct {
             sku,
             name,
@@ -485,34 +848,45 @@ impl RootView {
             min_stock_level: min_stock,
             description: Self::optional_input_value(&self.product_description, cx),
             notes: Self::optional_input_value(&self.product_notes, cx),
-            preferred_supplier_id: None,
+            preferred_supplier_id: existing.and_then(|p| p.preferred_supplier_id),
             model_number: Self::optional_input_value(&self.product_model, cx),
             part_number: Self::optional_input_value(&self.product_part, cx),
             duty_percent,
-            end_of_life: false,
+            end_of_life: existing.is_some_and(|p| p.end_of_life),
             replacement: Self::optional_input_value(&self.product_replacement, cx),
         };
-        if let Some(db) = &self._db {
-            let editing_id = self.product_editing_id;
-            self.products_rx = Some(db.submit(move |conn| {
+        if !self.begin_save() {
+            return;
+        }
+        self.run_db(
+            window,
+            cx,
+            move |conn| {
                 if let Some(id) = editing_id {
                     update_product(conn, id, product)?;
                 } else {
                     create_product(conn, product)?;
                 }
                 list_products(conn)
-            }));
-            self.audit_rx = Some(db.submit(|conn| latest_audit(conn)));
-            self.product_form_open = false;
-            self.product_editing_id = None;
-            self.clear_product_form(window, cx);
-        } else {
-            self.product_form_error = Some("Database worker is not available".into());
-        }
+            },
+            |this, result, window, cx| {
+                this.form_saving = false;
+                match result {
+                    Ok(products) => {
+                        this.apply_products(Ok(products));
+                        this.product_form_open = false;
+                        this.product_editing_id = None;
+                        this.clear_product_form(window, cx);
+                        this.refresh_latest_audit(window, cx);
+                    }
+                    Err(err) => this.product_form_error = Some(format!("{err:#}")),
+                }
+            },
+        );
     }
 
-    fn open_stock_form(&mut self, withdraw: bool) {
-        self.stock_withdraw_mode = withdraw;
+    fn open_stock_form(&mut self, withdraw: StockDirection) {
+        self.stock_withdraw_mode = withdraw == StockDirection::Withdraw;
         self.stock_form_open = true;
         self.stock_form_error = None;
     }
@@ -565,39 +939,62 @@ impl RootView {
             invoice_ref: Self::optional_input_value(&self.stock_invoice, cx),
             notes: Self::optional_input_value(&self.stock_notes, cx),
         };
-        if let Some(db) = &self._db {
-            self.products_rx = Some(db.submit(move |conn| {
+        if !self.begin_save() {
+            return;
+        }
+        self.run_db(
+            window,
+            cx,
+            move |conn| {
                 create_stock_entry(conn, entry)?;
                 list_products(conn)
-            }));
-            self.audit_rx = Some(db.submit(|conn| latest_audit(conn)));
-            self.stock_form_open = false;
-            self.clear_stock_form(window, cx);
-        } else {
-            self.stock_form_error = Some("Database worker is not available".into());
-        }
+            },
+            |this, result, window, cx| {
+                this.form_saving = false;
+                match result {
+                    Ok(products) => {
+                        this.apply_products(Ok(products));
+                        this.stock_form_open = false;
+                        this.clear_stock_form(window, cx);
+                        this.refresh_latest_audit(window, cx);
+                    }
+                    Err(err) => this.stock_form_error = Some(format!("{err:#}")),
+                }
+            },
+        );
     }
 
-    fn delete_selected_product(&mut self) {
+    fn delete_selected_product(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected_product_id else {
             return;
         };
-        if let Some(db) = &self._db {
-            self.products_rx = Some(db.submit(move |conn| {
+        self.run_db(
+            window,
+            cx,
+            move |conn| {
                 delete_product(conn, id)?;
-                list_products(conn)
-            }));
-            self.audit_rx = Some(db.submit(|conn| latest_audit(conn)));
-            self.selected_product_id = None;
-            self.product_delete_confirm = false;
-        }
+                Ok((list_products(conn)?, list_price_entries(conn)?))
+            },
+            |this, result, window, cx| {
+                this.product_delete_confirm = false;
+                match result {
+                    Ok((products, prices)) => {
+                        this.apply_products(Ok(products));
+                        // The product's price history went with it.
+                        this.apply_price_entries(Ok(prices));
+                        this.refresh_latest_audit(window, cx);
+                    }
+                    Err(err) => Self::notify_error(window, "Could not delete product", &err, cx),
+                }
+            },
+        );
     }
 
     fn open_price_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.price_editing_id = None;
         self.price_form_open = true;
         self.price_form_error = None;
-        if let Some(product) = self.products.first() {
+        if let Some(product) = self.data.products.items.first() {
             self.price_product_id.update(cx, |input, cx| {
                 input.set_value(product.id.to_string(), window, cx)
             });
@@ -623,7 +1020,13 @@ impl RootView {
     }
 
     fn open_price_edit_form(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.price_entries.iter().find(|entry| entry.id == id) else {
+        let Some(entry) = self
+            .data
+            .price_entries
+            .items
+            .iter()
+            .find(|entry| entry.id == id)
+        else {
             return;
         };
         self.price_editing_id = Some(id);
@@ -700,8 +1103,8 @@ impl RootView {
             return;
         }
         let duty_percent = self
+            .data
             .products
-            .iter()
             .find(|p| p.id == product_id)
             .map(|p| p.duty_percent)
             .unwrap_or(0.0);
@@ -722,58 +1125,97 @@ impl RootView {
                 }
             },
         };
-        if let Some(db) = &self._db {
-            let editing_id = self.price_editing_id;
-            self.price_entries_rx = Some(db.submit(move |conn| {
+        if !self.begin_save() {
+            return;
+        }
+        let editing_id = self.price_editing_id;
+        self.run_db(
+            window,
+            cx,
+            move |conn| {
                 if let Some(id) = editing_id {
                     update_price_entry(conn, id, entry)?;
                 } else {
                     create_price_entry(conn, entry)?;
                 }
                 list_price_entries(conn)
-            }));
-            self.audit_rx = Some(db.submit(|conn| latest_audit(conn)));
-            self.price_form_open = false;
-            self.price_editing_id = None;
-            self.clear_price_form(window, cx);
-        }
+            },
+            |this, result, window, cx| {
+                this.form_saving = false;
+                match result {
+                    Ok(entries) => {
+                        this.apply_price_entries(Ok(entries));
+                        this.price_form_open = false;
+                        this.price_editing_id = None;
+                        this.clear_price_form(window, cx);
+                        this.refresh_latest_audit(window, cx);
+                    }
+                    Err(err) => this.price_form_error = Some(format!("{err:#}")),
+                }
+            },
+        );
     }
 
-    fn delete_selected_price_entry(&mut self) {
+    fn delete_selected_price_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected_price_entry_id else {
             return;
         };
-        if let Some(db) = &self._db {
-            self.price_entries_rx = Some(db.submit(move |conn| {
+        self.run_db(
+            window,
+            cx,
+            move |conn| {
                 delete_price_entry(conn, id)?;
                 list_price_entries(conn)
-            }));
-            self.audit_rx = Some(db.submit(|conn| latest_audit(conn)));
-            self.selected_price_entry_id = None;
-            self.price_delete_confirm = false;
-        }
+            },
+            |this, result, window, cx| {
+                this.price_delete_confirm = false;
+                match result {
+                    Ok(entries) => {
+                        this.apply_price_entries(Ok(entries));
+                        this.refresh_latest_audit(window, cx);
+                    }
+                    Err(err) => Self::notify_error(window, "Could not delete price", &err, cx),
+                }
+            },
+        );
     }
 
     fn open_quotation_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.quotation_editing_id = None;
         self.quotation_form_open = true;
         self.quotation_form_error = None;
-        if let Some(project) = self.projects.first() {
+        if let Some(project) = self.data.projects.items.first() {
             self.quotation_project_id.update(cx, |input, cx| {
                 input.set_value(project.id.to_string(), window, cx)
             });
         }
-        if let Some(db) = &self._db {
-            let rx = db.submit(|conn| next_quotation_reference(conn));
-            if let Ok(Ok(reference)) = rx.recv_timeout(std::time::Duration::from_millis(20)) {
-                self.quotation_reference
-                    .update(cx, |input, cx| input.set_value(reference, window, cx));
-            }
-        }
+        // Proposed in the background; filled in only if the user has not typed one meanwhile.
+        self.run_db(
+            window,
+            cx,
+            |conn| next_quotation_reference(conn),
+            |this, result, window, cx| {
+                let still_creating =
+                    this.quotation_form_open && this.quotation_editing_id.is_none();
+                let empty = this.quotation_reference.read(cx).value().trim().is_empty();
+                match result {
+                    Ok(reference) if still_creating && empty => {
+                        this.quotation_reference
+                            .update(cx, |input, cx| input.set_value(reference, window, cx));
+                    }
+                    Ok(_) => {}
+                    Err(err) if still_creating => {
+                        this.quotation_form_error =
+                            Some(format!("Could not propose a reference number: {err:#}"));
+                    }
+                    Err(_) => {}
+                }
+            },
+        );
     }
 
     fn open_quotation_edit_form(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(q) = self.quotations.iter().find(|q| q.id == id) else {
+        let Some(q) = self.data.quotations.items.iter().find(|q| q.id == id) else {
             return;
         };
         self.quotation_editing_id = Some(id);
@@ -806,8 +1248,6 @@ impl RootView {
         self.quotation_validity.update(cx, |input, cx| {
             input.set_value(q.validity_days.to_string(), window, cx)
         });
-        self.quotation_created_by
-            .update(cx, |input, cx| input.set_value(&q.created_by, window, cx));
     }
 
     fn clear_quotation_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -828,8 +1268,6 @@ impl RootView {
             .update(cx, |input, cx| input.set_value("15.0", window, cx));
         self.quotation_validity
             .update(cx, |input, cx| input.set_value("30", window, cx));
-        self.quotation_created_by
-            .update(cx, |input, cx| input.set_value("Operations", window, cx));
         self.quotation_form_error = None;
     }
 
@@ -860,18 +1298,15 @@ impl RootView {
             validity_days: Self::input_value(&self.quotation_validity, cx)
                 .parse()
                 .unwrap_or(30),
-            created_by: {
-                let value = Self::input_value(&self.quotation_created_by, cx);
-                if value.is_empty() {
-                    "Operations".into()
-                } else {
-                    value
-                }
-            },
         };
-        if let Some(db) = &self._db {
-            let editing_id = self.quotation_editing_id;
-            self.quotations_rx = Some(db.submit(move |conn| {
+        if !self.begin_save() {
+            return;
+        }
+        let editing_id = self.quotation_editing_id;
+        self.run_db(
+            window,
+            cx,
+            move |conn| {
                 let mut quote = quote;
                 if quote.project_id <= 0 {
                     quote.project_id = ensure_general_project(conn)?.id;
@@ -881,29 +1316,47 @@ impl RootView {
                 } else {
                     create_quotation(conn, quote)?;
                 }
-                list_quotations(conn)
-            }));
-            self.projects_rx = Some(db.submit(|conn| list_projects(conn)));
-            self.audit_rx = Some(db.submit(|conn| latest_audit(conn)));
-            self.quotation_form_open = false;
-            self.quotation_editing_id = None;
-            self.clear_quotation_form(window, cx);
-        }
+                Ok((list_quotations(conn)?, list_projects(conn)?))
+            },
+            |this, result, window, cx| {
+                this.form_saving = false;
+                match result {
+                    Ok((quotations, projects)) => {
+                        this.apply_quotations(Ok(quotations));
+                        this.data.projects.replace(projects);
+                        this.quotation_form_open = false;
+                        this.quotation_editing_id = None;
+                        this.clear_quotation_form(window, cx);
+                        this.refresh_latest_audit(window, cx);
+                    }
+                    Err(err) => this.quotation_form_error = Some(format!("{err:#}")),
+                }
+            },
+        );
     }
 
-    fn delete_selected_quotation(&mut self) {
+    fn delete_selected_quotation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected_quotation_id else {
             return;
         };
-        if let Some(db) = &self._db {
-            self.quotations_rx = Some(db.submit(move |conn| {
+        self.run_db(
+            window,
+            cx,
+            move |conn| {
                 delete_quotation(conn, id)?;
                 list_quotations(conn)
-            }));
-            self.audit_rx = Some(db.submit(|conn| latest_audit(conn)));
-            self.selected_quotation_id = None;
-            self.quotation_delete_confirm = false;
-        }
+            },
+            |this, result, window, cx| {
+                this.quotation_delete_confirm = false;
+                match result {
+                    Ok(quotations) => {
+                        this.apply_quotations(Ok(quotations));
+                        this.refresh_latest_audit(window, cx);
+                    }
+                    Err(err) => Self::notify_error(window, "Could not delete quotation", &err, cx),
+                }
+            },
+        );
     }
 
     fn apply_settings(
@@ -912,9 +1365,6 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.settings_current_user.update(cx, |input, cx| {
-            input.set_value(settings.current_user.clone(), window, cx)
-        });
         self.settings_currency.update(cx, |input, cx| {
             input.set_value(settings.pricebook_currency.clone(), window, cx)
         });
@@ -945,9 +1395,6 @@ impl RootView {
         self.quotation_validity.update(cx, |input, cx| {
             input.set_value(settings.quotations_validity_days, window, cx)
         });
-        self.quotation_created_by.update(cx, |input, cx| {
-            input.set_value(settings.current_user, window, cx)
-        });
         self.price_currency.update(cx, |input, cx| {
             input.set_value(settings.pricebook_currency, window, cx)
         });
@@ -956,9 +1403,8 @@ impl RootView {
         });
     }
 
-    fn submit_settings_form(&mut self, cx: &mut Context<Self>) {
+    fn submit_settings_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let settings = AppSettings {
-            current_user: Self::input_value(&self.settings_current_user, cx),
             pricebook_currency: Self::input_value(&self.settings_currency, cx),
             pricebook_usd_to_jmd_rate: Self::input_value(&self.settings_rate, cx),
             pricebook_default_margin: Self::input_value(&self.settings_margin, cx),
@@ -967,8 +1413,7 @@ impl RootView {
             quotations_notes_template: Self::input_value(&self.settings_notes_template, cx),
             quotations_validity_days: Self::input_value(&self.settings_validity_days, cx),
         };
-        if settings.current_user.is_empty()
-            || settings.pricebook_currency.is_empty()
+        if settings.pricebook_currency.is_empty()
             || settings
                 .pricebook_usd_to_jmd_rate
                 .parse::<f64>()
@@ -987,27 +1432,32 @@ impl RootView {
                 <= 0
         {
             self.settings_form_error = Some(
-                "User, currency, positive exchange rate, non-negative margin/tax, and positive validity are required".into(),
+                "Currency, positive exchange rate, non-negative margin/tax, and positive validity are required".into(),
             );
             return;
         }
-        if let Some(db) = &self._db {
-            self.settings_save_rx = Some(db.submit(move |conn| {
+        if !self.begin_save() {
+            return;
+        }
+        self.settings_form_error = None;
+        self.run_db(
+            window,
+            cx,
+            move |conn| {
                 save_app_settings(conn, &settings)?;
                 load_app_settings(conn)
-            }));
-        } else {
-            self.settings_form_error = Some("Database worker is not available".into());
-        }
-    }
-
-    fn reload_suppliers(&mut self) {
-        if let Some(db) = &self._db {
-            self.suppliers_rx = Some(db.submit(|conn| list_suppliers(conn)));
-            self.suppliers_error = None;
-        } else {
-            self.suppliers_error = Some("Database worker is not available".into());
-        }
+            },
+            |this, result, window, cx| {
+                this.form_saving = false;
+                match result {
+                    Ok(settings) => {
+                        this.apply_settings(settings, window, cx);
+                        window.push_notification(Notification::success("Settings saved."), cx);
+                    }
+                    Err(err) => this.settings_form_error = Some(format!("{err:#}")),
+                }
+            },
+        );
     }
 
     fn open_supplier_form(&mut self) {
@@ -1023,7 +1473,9 @@ impl RootView {
         cx: &mut Context<Self>,
     ) {
         let Some(supplier) = self
+            .data
             .suppliers
+            .items
             .iter()
             .find(|supplier| supplier.id == supplier_id)
         else {
@@ -1048,168 +1500,66 @@ impl RootView {
             input.set_value(supplier.notes.as_deref().unwrap_or(""), window, cx)
         });
     }
+}
 
-    fn poll_data(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(rx) = self.settings_rx.take() {
-            match rx.try_recv() {
-                Ok(Ok(settings)) => self.apply_settings(settings, window, cx),
-                Ok(Err(err)) => self.settings_form_error = Some(err.to_string()),
-                Err(std::sync::mpsc::TryRecvError::Empty) => self.settings_rx = Some(rx),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
-            }
-        }
-
-        if let Some(rx) = self.settings_save_rx.take() {
-            match rx.try_recv() {
-                Ok(Ok(settings)) => {
-                    self.apply_settings(settings, window, cx);
-                    self.settings_form_open = false;
-                    self.refresh_latest_audit();
-                }
-                Ok(Err(err)) => self.settings_form_error = Some(err.to_string()),
-                Err(std::sync::mpsc::TryRecvError::Empty) => self.settings_save_rx = Some(rx),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
-            }
-        }
-
-        if let Some(rx) = self.audit_rx.take() {
-            match rx.try_recv() {
-                Ok(Ok(audit)) => self.latest_audit = audit,
-                Ok(Err(err)) => self.suppliers_error = Some(err.to_string()),
-                Err(std::sync::mpsc::TryRecvError::Empty) => self.audit_rx = Some(rx),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
-            }
-        }
-
-        if let Some(rx) = self.products_rx.take() {
-            match rx.try_recv() {
-                Ok(Ok(products)) => {
-                    if self.selected_product_id.is_none() {
-                        self.selected_product_id = products.first().map(|product| product.id);
-                    } else if !products
-                        .iter()
-                        .any(|product| Some(product.id) == self.selected_product_id)
-                    {
-                        self.selected_product_id = products.first().map(|product| product.id);
-                    }
-                    self.products = products;
-                }
-                Ok(Err(err)) => self.suppliers_error = Some(err.to_string()),
-                Err(std::sync::mpsc::TryRecvError::Empty) => self.products_rx = Some(rx),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
-            }
-        }
-
-        if let Some(rx) = self.price_entries_rx.take() {
-            match rx.try_recv() {
-                Ok(Ok(entries)) => {
-                    if self.selected_price_entry_id.is_none() {
-                        self.selected_price_entry_id = entries.first().map(|entry| entry.id);
-                    } else if !entries
-                        .iter()
-                        .any(|entry| Some(entry.id) == self.selected_price_entry_id)
-                    {
-                        self.selected_price_entry_id = entries.first().map(|entry| entry.id);
-                    }
-                    self.price_entries = entries;
-                }
-                Ok(Err(err)) => self.suppliers_error = Some(err.to_string()),
-                Err(std::sync::mpsc::TryRecvError::Empty) => self.price_entries_rx = Some(rx),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
-            }
-        }
-
-        if let Some(rx) = self.quotations_rx.take() {
-            match rx.try_recv() {
-                Ok(Ok(quotations)) => {
-                    if self.selected_quotation_id.is_none() {
-                        self.selected_quotation_id =
-                            quotations.first().map(|quotation| quotation.id);
-                    } else if !quotations
-                        .iter()
-                        .any(|quotation| Some(quotation.id) == self.selected_quotation_id)
-                    {
-                        self.selected_quotation_id =
-                            quotations.first().map(|quotation| quotation.id);
-                    }
-                    self.quotations = quotations;
-                }
-                Ok(Err(err)) => self.suppliers_error = Some(err.to_string()),
-                Err(std::sync::mpsc::TryRecvError::Empty) => self.quotations_rx = Some(rx),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
-            }
-        }
-
-        if let Some(rx) = self.projects_rx.take() {
-            match rx.try_recv() {
-                Ok(Ok(projects)) => self.projects = projects,
-                Ok(Err(err)) => self.suppliers_error = Some(err.to_string()),
-                Err(std::sync::mpsc::TryRecvError::Empty) => self.projects_rx = Some(rx),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
-            }
-        }
-
-        if let Some(rx) = self.suppliers_rx.take() {
-            match rx.try_recv() {
-                Ok(Ok(suppliers)) => {
-                    if self.selected_supplier_id.is_none() {
-                        self.selected_supplier_id = suppliers.first().map(|supplier| supplier.id);
-                    } else if !suppliers
-                        .iter()
-                        .any(|supplier| Some(supplier.id) == self.selected_supplier_id)
-                    {
-                        self.selected_supplier_id = suppliers.first().map(|supplier| supplier.id);
-                    }
-                    self.suppliers = suppliers;
-                    self.suppliers_error = None;
-                    self.refresh_latest_audit();
-                }
-                Ok(Err(err)) => {
-                    self.suppliers_error = Some(err.to_string());
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    self.suppliers_rx = Some(rx);
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.suppliers_error = Some("supplier query was disconnected".into());
-                }
-            }
-        }
-    }
+/// Whether a stock form adds or removes stock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StockDirection {
+    Receive,
+    Withdraw,
 }
 
 impl Render for RootView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.poll_data(window, cx);
-
-        let compact = window.viewport_size().width < px(1100.);
         let theme = self.theme;
-        let selected = self.state.selected_section;
-        let supplier_filter = self.supplier_filter.read(cx).value().to_string();
-        let collapsed = self.state.sidebar_collapsed;
-
-        div()
+        let shell = div()
+            .relative()
             .flex()
             .size_full()
             .bg(theme.window_fill())
-            .text_color(theme.foreground)
+            .text_color(theme.foreground);
+
+        if let Some(error) = &self.startup_error {
+            return shell
+                .child(startup_error_screen(theme, error))
+                .into_any_element();
+        }
+
+        let session = self.session.clone().filter(|_| self.auth_gate().is_none());
+        let Some(user) = session else {
+            return shell
+                .child(auth_screen(
+                    theme,
+                    &self.auth,
+                    self.legacy_import.as_ref(),
+                    cx,
+                ))
+                .when_some(
+                    ComponentRoot::render_notification_layer(window, cx),
+                    |this, layer| this.child(layer),
+                )
+                .into_any_element();
+        };
+
+        let compact = window.viewport_size().width < px(1100.);
+        let selected = self.state.selected_section;
+        let supplier_filter = self.supplier_filter.read(cx).value().to_string();
+        let collapsed = self.state.sidebar_collapsed;
+        let saving = self.form_saving;
+
+        shell
             .child(
                 div()
                     .relative()
                     .flex()
                     .size_full()
                     .bg(theme.main_bg)
-                    .child(sidebar(theme, selected, collapsed, cx))
+                    .child(sidebar(theme, selected, collapsed, &user, cx))
                     .child(main_content(
                         theme,
                         &self.state,
-                        &self.suppliers,
-                        &self.products,
-                        &self.price_entries,
-                        &self.quotations,
-                        self.suppliers_rx.is_some(),
-                        self.products_rx.is_some(),
-                        self.suppliers_error.as_deref(),
+                        &self.data,
+                        &user,
                         self.selected_supplier_id,
                         self.selected_product_id,
                         self.selected_price_entry_id,
@@ -1221,7 +1571,6 @@ impl Render for RootView {
                         self.product_delete_confirm,
                         self.price_delete_confirm,
                         self.quotation_delete_confirm,
-                        &self.settings_current_user,
                         &self.settings_currency,
                         &self.settings_rate,
                         &self.settings_margin,
@@ -1230,7 +1579,7 @@ impl Render for RootView {
                         &self.settings_validity_days,
                         &self.settings_notes_template,
                         self.settings_form_error.as_deref(),
-                        self.latest_audit.as_ref(),
+                        saving,
                         compact,
                         cx,
                     ))
@@ -1250,6 +1599,7 @@ impl Render for RootView {
                             &self.product_notes,
                             self.product_form_error.as_deref(),
                             self.product_editing_id,
+                            saving,
                             cx,
                         ))
                     })
@@ -1261,8 +1611,13 @@ impl Render for RootView {
                             &self.stock_supplier,
                             &self.stock_invoice,
                             &self.stock_notes,
-                            self.stock_withdraw_mode,
+                            if self.stock_withdraw_mode {
+                                StockDirection::Withdraw
+                            } else {
+                                StockDirection::Receive
+                            },
                             self.stock_form_error.as_deref(),
+                            saving,
                             cx,
                         ))
                     })
@@ -1278,6 +1633,7 @@ impl Render for RootView {
                             &self.price_notes,
                             self.price_form_error.as_deref(),
                             self.price_editing_id,
+                            saving,
                             cx,
                         ))
                     })
@@ -1293,9 +1649,9 @@ impl Render for RootView {
                             &self.quotation_discount,
                             &self.quotation_gct,
                             &self.quotation_validity,
-                            &self.quotation_created_by,
                             self.quotation_form_error.as_deref(),
                             self.quotation_editing_id,
+                            saving,
                             cx,
                         ))
                     })
@@ -1309,6 +1665,7 @@ impl Render for RootView {
                             &self.supplier_notes,
                             self.supplier_form_error.as_deref(),
                             self.supplier_editing_id,
+                            saving,
                             cx,
                         ))
                     })
@@ -1321,7 +1678,57 @@ impl Render for RootView {
                         |this, layer| this.child(layer),
                     ),
             )
+            .into_any_element()
     }
+}
+
+fn startup_error_screen(theme: Theme, error: &str) -> impl IntoElement {
+    div()
+        .flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .child(
+            v_flex()
+                .w(px(520.))
+                .gap_3()
+                .p(px(24.))
+                .rounded(px(18.))
+                .border_1()
+                .border_color(theme.bright_red)
+                .bg(theme.surface_raised)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .text_color(theme.bright_red)
+                        .child(Icon::new(IconName::TriangleAlert))
+                        .child(
+                            div()
+                                .text_size(px(18.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("VASSL Tools could not open its database"),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(theme.muted_strong)
+                        .child(
+                            "Nothing was changed. Check that the disk is not full and that the \
+                             data folder is writable, then restart the app.",
+                        ),
+                )
+                .child(
+                    div()
+                        .p(px(10.))
+                        .rounded(px(10.))
+                        .bg(theme.main_bg)
+                        .text_size(px(12.))
+                        .text_color(theme.foreground)
+                        .child(error.to_owned()),
+                ),
+        )
 }
 
 fn product_form_overlay(
@@ -1339,6 +1746,7 @@ fn product_form_overlay(
     notes: &Entity<InputState>,
     error: Option<&str>,
     editing_id: Option<i64>,
+    saving: bool,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
@@ -1433,6 +1841,8 @@ fn product_form_overlay(
                         .child(
                             ComponentButton::new("save-product-form")
                                 .primary()
+                                .loading(saving)
+                                .disabled(saving)
                                 .label(if editing_id.is_some() { "Save product" } else { "Create product" })
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.submit_product_form(window, cx);
@@ -1450,10 +1860,12 @@ fn stock_form_overlay(
     supplier: &Entity<InputState>,
     invoice: &Entity<InputState>,
     notes: &Entity<InputState>,
-    withdraw: bool,
+    direction: StockDirection,
     error: Option<&str>,
+    saving: bool,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
+    let withdraw = direction == StockDirection::Withdraw;
     div()
         .absolute()
         .inset_0()
@@ -1530,6 +1942,8 @@ fn stock_form_overlay(
                         .child(
                             ComponentButton::new("save-stock-form")
                                 .primary()
+                                .loading(saving)
+                                .disabled(saving)
                                 .label(if withdraw { "Withdraw" } else { "Add stock" })
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.submit_stock_form(window, cx);
@@ -1551,6 +1965,7 @@ fn price_form_overlay(
     notes: &Entity<InputState>,
     error: Option<&str>,
     editing_id: Option<i64>,
+    saving: bool,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
@@ -1597,6 +2012,7 @@ fn price_form_overlay(
                     "cancel-price-form",
                     "save-price-form",
                     if editing_id.is_some() { "Save price" } else { "Create price" },
+                    saving,
                     cx.listener(|this, _, _, cx| {
                         this.price_form_open = false;
                         this.price_form_error = None;
@@ -1621,9 +2037,9 @@ fn quotation_form_overlay(
     discount: &Entity<InputState>,
     gct: &Entity<InputState>,
     validity: &Entity<InputState>,
-    created_by: &Entity<InputState>,
     error: Option<&str>,
     editing_id: Option<i64>,
+    saving: bool,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
@@ -1647,7 +2063,7 @@ fn quotation_form_overlay(
                 .child(form_header(
                     theme,
                     if editing_id.is_some() { "Edit quotation" } else { "New quotation" },
-                    "Old quotation fields: project, reference, status, notes, date, exchange rate, discount, GCT, validity, creator.",
+                    "Project, reference, status, date, exchange rate, discount, GCT and validity. The creator is recorded from your sign-in.",
                     "close-quotation-form",
                     cx.listener(|this, _, _, cx| {
                         this.quotation_form_open = false;
@@ -1665,7 +2081,6 @@ fn quotation_form_overlay(
                         .child(field().label("Discount percent").child(Input::new(discount)))
                         .child(field().label("GCT percent").child(Input::new(gct)))
                         .child(field().label("Validity days").child(Input::new(validity)))
-                        .child(field().label("Created by").child(Input::new(created_by)))
                         .child(field().label("Notes").child(Input::new(notes))),
                 )
                 .when_some(error, |this, error| this.child(Tag::danger().outline().rounded_full().child(error.to_string())))
@@ -1673,6 +2088,7 @@ fn quotation_form_overlay(
                     "cancel-quotation-form",
                     "save-quotation-form",
                     if editing_id.is_some() { "Save quotation" } else { "Create quotation" },
+                    saving,
                     cx.listener(|this, _, _, cx| {
                         this.quotation_form_open = false;
                         this.quotation_form_error = None;
@@ -1725,6 +2141,7 @@ fn form_actions(
     cancel_id: &'static str,
     save_id: &'static str,
     save_label: &'static str,
+    saving: bool,
     on_cancel: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
     on_save: impl Fn(&gpui::ClickEvent, &mut Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
@@ -1740,6 +2157,8 @@ fn form_actions(
         .child(
             ComponentButton::new(save_id)
                 .primary()
+                .loading(saving)
+                .disabled(saving)
                 .label(save_label)
                 .on_click(on_save),
         )
@@ -1754,6 +2173,7 @@ fn supplier_form_overlay(
     notes: &Entity<InputState>,
     error: Option<&str>,
     editing_id: Option<i64>,
+    saving: bool,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     div()
@@ -1834,6 +2254,8 @@ fn supplier_form_overlay(
                         .child(
                             ComponentButton::new("save-supplier-form")
                                 .primary()
+                                .loading(saving)
+                                .disabled(saving)
                                 .label(if editing_id.is_some() { "Save supplier" } else { "Create supplier" })
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.submit_supplier_form(window, cx);
@@ -1956,14 +2378,11 @@ fn metric(
     }
 }
 
-fn section_metrics(
-    state: &AppState,
-    section: Section,
-    suppliers: &[Supplier],
-    products: &[Product],
-    suppliers_loading: bool,
-    products_loading: bool,
-) -> Vec<ViewMetric> {
+fn section_metrics(state: &AppState, section: Section, data: &Workspace) -> Vec<ViewMetric> {
+    let suppliers = &data.suppliers.items;
+    let products = &data.products.items;
+    let suppliers_loading = data.suppliers.loading;
+    let products_loading = data.products.loading;
     if section == Section::Suppliers {
         let contacts = suppliers
             .iter()
@@ -2042,8 +2461,14 @@ fn sidebar(
     theme: Theme,
     selected: Section,
     collapsed: bool,
+    user: &AuthUser,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
+    let role = if user.is_admin {
+        "Administrator"
+    } else {
+        "Staff"
+    };
     Sidebar::new("main-sidebar")
         .w(px(260.))
         .border_r_1()
@@ -2102,7 +2527,7 @@ fn sidebar(
             ),
         )
         .child(
-            SidebarMenu::new().children(Section::ALL.into_iter().map(|section| {
+            SidebarMenu::new().children(Section::visible_to(user).map(|section| {
                 SidebarMenuItem::new(section.label())
                     .icon(section_icon(section))
                     .active(section == selected)
@@ -2115,26 +2540,57 @@ fn sidebar(
         )
         .footer(
             SidebarFooter::new().child(
-                h_flex()
+                v_flex()
                     .w_full()
                     .gap_2()
-                    .items_center()
-                    .child(Icon::new(IconName::HardDrive).size(px(15.)))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .items_center()
+                            .child(Icon::new(IconName::CircleUser).size(px(15.)))
+                            .when(!collapsed, |this| {
+                                this.child(
+                                    v_flex()
+                                        .min_w_0()
+                                        .gap_0()
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(theme.bright_white)
+                                                .child(user.username.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(theme.muted)
+                                                .child(role),
+                                        ),
+                                )
+                            }),
+                    )
                     .when(!collapsed, |this| {
                         this.child(
-                            v_flex()
-                                .gap_0()
+                            h_flex()
+                                .gap_1()
                                 .child(
-                                    div()
-                                        .text_size(px(12.))
-                                        .text_color(theme.bright_white)
-                                        .child("Per-worker instance"),
+                                    ComponentButton::new("change-password")
+                                        .ghost()
+                                        .small()
+                                        .label("Password")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_password_change(window, cx);
+                                        })),
                                 )
                                 .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(theme.muted)
-                                        .child("SQLite WAL worker ready"),
+                                    ComponentButton::new("sign-out")
+                                        .ghost()
+                                        .small()
+                                        .icon(IconName::ArrowLeft)
+                                        .label("Sign out")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.sign_out(window, cx);
+                                        })),
                                 ),
                         )
                     }),
@@ -2145,13 +2601,8 @@ fn sidebar(
 fn main_content(
     theme: Theme,
     state: &AppState,
-    suppliers: &[Supplier],
-    products: &[Product],
-    price_entries: &[PriceEntry],
-    quotations: &[Quotation],
-    suppliers_loading: bool,
-    products_loading: bool,
-    suppliers_error: Option<&str>,
+    data: &Workspace,
+    user: &AuthUser,
     selected_supplier_id: Option<i64>,
     selected_product_id: Option<i64>,
     selected_price_entry_id: Option<i64>,
@@ -2163,7 +2614,6 @@ fn main_content(
     product_delete_confirm: bool,
     price_delete_confirm: bool,
     quotation_delete_confirm: bool,
-    settings_current_user: &Entity<InputState>,
     settings_currency: &Entity<InputState>,
     settings_rate: &Entity<InputState>,
     settings_margin: &Entity<InputState>,
@@ -2172,7 +2622,7 @@ fn main_content(
     settings_validity_days: &Entity<InputState>,
     settings_notes_template: &Entity<InputState>,
     settings_error: Option<&str>,
-    latest_audit: Option<&AuditEntry>,
+    saving: bool,
     compact: bool,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
@@ -2233,7 +2683,7 @@ fn main_content(
                                     } else if section == Section::Quotations {
                                         this.open_quotation_form(window, cx);
                                     } else if section == Section::Settings {
-                                        this.submit_settings_form(cx);
+                                        this.submit_settings_form(window, cx);
                                     } else {
                                         this.state.record_launch();
                                     }
@@ -2243,18 +2693,12 @@ fn main_content(
                 )
                 .child(
                     div().grid().grid_cols(4).gap_3().children(
-                        section_metrics(
-                            state,
-                            section,
-                            suppliers,
-                            products,
-                            suppliers_loading,
-                            products_loading,
-                        )
-                        .into_iter()
-                        .map(|metric| {
-                            MetricCard::new(metric.label, metric.value, metric.detail).theme(theme)
-                        }),
+                        section_metrics(state, section, data)
+                            .into_iter()
+                            .map(|metric| {
+                                MetricCard::new(metric.label, metric.value, metric.detail)
+                                    .theme(theme)
+                            }),
                     ),
                 )
                 .child(
@@ -2264,13 +2708,8 @@ fn main_content(
                         .child(workbench_panel(
                             theme,
                             section,
-                            suppliers,
-                            products,
-                            price_entries,
-                            quotations,
-                            suppliers_loading,
-                            products_loading,
-                            suppliers_error,
+                            data,
+                            user,
                             selected_supplier_id,
                             selected_product_id,
                             selected_price_entry_id,
@@ -2278,7 +2717,6 @@ fn main_content(
                             supplier_filter,
                             supplier_filter_input,
                             supplier_sort_ascending,
-                            settings_current_user,
                             settings_currency,
                             settings_rate,
                             settings_margin,
@@ -2287,6 +2725,7 @@ fn main_content(
                             settings_validity_days,
                             settings_notes_template,
                             settings_error,
+                            saving,
                             compact,
                             cx,
                         ))
@@ -2295,10 +2734,8 @@ fn main_content(
                                 theme,
                                 state,
                                 section,
-                                suppliers,
-                                products,
-                                price_entries,
-                                quotations,
+                                data,
+                                user,
                                 selected_supplier_id,
                                 selected_product_id,
                                 selected_price_entry_id,
@@ -2312,19 +2749,14 @@ fn main_content(
                         }),
                 ),
         )
-        .child(status_bar(theme, section, latest_audit))
+        .child(status_bar(theme, section, data.latest_audit.as_ref()))
 }
 
 fn workbench_panel(
     theme: Theme,
     section: Section,
-    suppliers: &[Supplier],
-    products: &[Product],
-    price_entries: &[PriceEntry],
-    quotations: &[Quotation],
-    suppliers_loading: bool,
-    products_loading: bool,
-    suppliers_error: Option<&str>,
+    data: &Workspace,
+    user: &AuthUser,
     selected_supplier_id: Option<i64>,
     selected_product_id: Option<i64>,
     selected_price_entry_id: Option<i64>,
@@ -2332,7 +2764,6 @@ fn workbench_panel(
     supplier_filter: &str,
     supplier_filter_input: &Entity<InputState>,
     supplier_sort_ascending: bool,
-    settings_current_user: &Entity<InputState>,
     settings_currency: &Entity<InputState>,
     settings_rate: &Entity<InputState>,
     settings_margin: &Entity<InputState>,
@@ -2341,6 +2772,7 @@ fn workbench_panel(
     settings_validity_days: &Entity<InputState>,
     settings_notes_template: &Entity<InputState>,
     settings_error: Option<&str>,
+    saving: bool,
     compact: bool,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
@@ -2374,7 +2806,7 @@ fn workbench_panel(
                             .secondary()
                             .label("New stock entry")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_stock_form(false);
+                                this.open_stock_form(StockDirection::Receive);
                                 cx.notify();
                             })),
                     )
@@ -2383,7 +2815,7 @@ fn workbench_panel(
                             .ghost()
                             .label("Withdraw stock")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_stock_form(true);
+                                this.open_stock_form(StockDirection::Withdraw);
                                 cx.notify();
                             })),
                     )
@@ -2413,8 +2845,10 @@ fn workbench_panel(
                         ComponentButton::new("settings-save-inline")
                             .primary()
                             .label("Save settings")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.submit_settings_form(cx);
+                            .loading(saving)
+                            .disabled(saving)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.submit_settings_form(window, cx);
                                 cx.notify();
                             })),
                     )
@@ -2451,7 +2885,7 @@ fn workbench_panel(
         .when(section == Section::Settings, |this| {
             this.child(settings_workspace_content(
                 theme,
-                settings_current_user,
+                user,
                 settings_currency,
                 settings_rate,
                 settings_margin,
@@ -2466,13 +2900,7 @@ fn workbench_panel(
             this.child(workspace_table(
                 theme,
                 section,
-                suppliers,
-                products,
-                price_entries,
-                quotations,
-                suppliers_loading,
-                products_loading,
-                suppliers_error,
+                data,
                 selected_supplier_id,
                 selected_product_id,
                 selected_price_entry_id,
@@ -2487,7 +2915,7 @@ fn workbench_panel(
 
 fn settings_workspace_content(
     theme: Theme,
-    current_user: &Entity<InputState>,
+    user: &AuthUser,
     currency: &Entity<InputState>,
     rate: &Entity<InputState>,
     margin: &Entity<InputState>,
@@ -2518,14 +2946,21 @@ fn settings_workspace_content(
                                 .text_color(theme.bright_white)
                                 .child("General"),
                         )
+                        .child(detail_line(theme, "Signed in as", &user.username))
+                        .child(detail_line(
+                            theme,
+                            "Role",
+                            if user.is_admin {
+                                "Administrator"
+                            } else {
+                                "Staff"
+                            },
+                        ))
                         .child(
-                            v_form().child(
-                                field()
-                                    .label("Current user")
-                                    .description("Used in audit log attribution.")
-                                    .required(true)
-                                    .child(Input::new(current_user)),
-                            ),
+                            div()
+                                .text_size(px(12.))
+                                .text_color(theme.muted_strong)
+                                .child("Every change you make is recorded under this account in the audit log."),
                         ),
                 )
                 .child(
@@ -2678,25 +3113,15 @@ fn primary_view_name(section: Section) -> &'static str {
 
 fn workspace_rows(
     section: Section,
-    suppliers: &[Supplier],
-    products: &[Product],
-    price_entries: &[PriceEntry],
-    quotations: &[Quotation],
-    suppliers_loading: bool,
-    products_loading: bool,
-    suppliers_error: Option<&str>,
+    data: &Workspace,
     supplier_filter: &str,
     supplier_sort_ascending: bool,
 ) -> Vec<WorkRow> {
+    let suppliers = &data.suppliers.items;
+    let products = &data.products.items;
+    let price_entries = &data.price_entries.items;
+    let quotations = &data.quotations.items;
     if section == Section::Inventory {
-        if products_loading && products.is_empty() {
-            return vec![WorkRow::new(
-                "Loading products",
-                "Inventory records are loading from the background DB worker",
-                "Pending",
-                "Review",
-            )];
-        }
         if products.is_empty() {
             return vec![WorkRow::new(
                 "No products yet",
@@ -2795,24 +3220,8 @@ fn workspace_rows(
             .collect();
     }
 
-    if section == Section::Suppliers {
-        if let Some(error) = suppliers_error {
-            return vec![WorkRow::new(
-                "Supplier load failed",
-                error,
-                "Error",
-                "Review",
-            )];
-        }
-        if suppliers_loading && suppliers.is_empty() {
-            return vec![WorkRow::new(
-                "Loading suppliers",
-                "Query is running on the background DB worker",
-                "Pending",
-                "Review",
-            )];
-        }
-        if !suppliers.is_empty() {
+    if section == Section::Suppliers && !suppliers.is_empty() {
+        {
             let filter = supplier_filter.trim().to_lowercase();
             let mut suppliers = suppliers.iter().collect::<Vec<_>>();
             suppliers.sort_by(|left, right| {
@@ -2915,13 +3324,7 @@ fn workspace_rows(
 fn workspace_table(
     theme: Theme,
     section: Section,
-    suppliers: &[Supplier],
-    products: &[Product],
-    price_entries: &[PriceEntry],
-    quotations: &[Quotation],
-    suppliers_loading: bool,
-    products_loading: bool,
-    suppliers_error: Option<&str>,
+    data: &Workspace,
     selected_supplier_id: Option<i64>,
     selected_product_id: Option<i64>,
     selected_price_entry_id: Option<i64>,
@@ -2931,6 +3334,10 @@ fn workspace_table(
     compact: bool,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
+    let error = data.collection_error(section);
+    let loading = data.collection_loading(section);
+    let suppliers_empty = section == Section::Suppliers && data.suppliers.items.is_empty();
+
     div()
         .flex()
         .flex_col()
@@ -2939,49 +3346,28 @@ fn workspace_table(
         .border_1()
         .border_color(theme.border)
         .bg(theme.main_bg)
-        .when(
-            section == Section::Suppliers
-                && suppliers_error.is_none()
-                && !suppliers_loading
-                && suppliers.is_empty(),
-            |this| this.child(supplier_empty_state(cx)),
-        )
-        .when(
-            section == Section::Suppliers && suppliers_loading && suppliers.is_empty(),
-            |this| this.child(supplier_loading_state()),
-        )
-        .when_some(
-            suppliers_error.filter(|_| section == Section::Suppliers),
-            |this, error| this.child(supplier_error_state(error, cx)),
-        )
-        .when(
-            section != Section::Suppliers
-                || suppliers_error.is_none() && (!suppliers.is_empty() || !suppliers_loading),
-            |this| {
-                this.child(workspace_data_table(
-                    theme,
-                    section,
-                    workspace_rows(
-                        section,
-                        suppliers,
-                        products,
-                        price_entries,
-                        quotations,
-                        suppliers_loading,
-                        products_loading,
-                        suppliers_error,
-                        supplier_filter,
-                        supplier_sort_ascending,
-                    ),
-                    selected_supplier_id,
-                    selected_product_id,
-                    selected_price_entry_id,
-                    selected_quotation_id,
-                    compact,
-                    cx,
-                ))
-            },
-        )
+        .when_some(error, |this, error| {
+            this.child(load_error_state(section, error, cx))
+        })
+        .when(error.is_none() && loading, |this| {
+            this.child(loading_state(section))
+        })
+        .when(error.is_none() && !loading && suppliers_empty, |this| {
+            this.child(supplier_empty_state(cx))
+        })
+        .when(error.is_none() && !loading && !suppliers_empty, |this| {
+            this.child(workspace_data_table(
+                theme,
+                section,
+                workspace_rows(section, data, supplier_filter, supplier_sort_ascending),
+                selected_supplier_id,
+                selected_product_id,
+                selected_price_entry_id,
+                selected_quotation_id,
+                compact,
+                cx,
+            ))
+        })
 }
 
 fn supplier_empty_state(cx: &mut Context<RootView>) -> impl IntoElement {
@@ -3011,7 +3397,7 @@ fn supplier_empty_state(cx: &mut Context<RootView>) -> impl IntoElement {
         )
 }
 
-fn supplier_loading_state() -> impl IntoElement {
+fn loading_state(section: Section) -> impl IntoElement {
     Empty::new().m(px(14.)).header(
         EmptyHeader::new()
             .media(
@@ -3019,15 +3405,12 @@ fn supplier_loading_state() -> impl IntoElement {
                     .with_variant(EmptyMediaVariant::Icon)
                     .child(Icon::new(IconName::LoaderCircle)),
             )
-            .title(EmptyTitle::new().child("Loading suppliers"))
-            .description(
-                EmptyDescription::new()
-                    .child("Supplier records are being loaded on the background database worker."),
-            ),
+            .title(EmptyTitle::new().child(format!("Loading {}", section.label().to_lowercase())))
+            .description(EmptyDescription::new().child("Records are loading from the database.")),
     )
 }
 
-fn supplier_error_state(error: &str, cx: &mut Context<RootView>) -> impl IntoElement {
+fn load_error_state(section: Section, error: &str, cx: &mut Context<RootView>) -> impl IntoElement {
     Empty::new()
         .m(px(14.))
         .header(
@@ -3037,16 +3420,18 @@ fn supplier_error_state(error: &str, cx: &mut Context<RootView>) -> impl IntoEle
                         .with_variant(EmptyMediaVariant::Icon)
                         .child(Icon::new(IconName::TriangleAlert)),
                 )
-                .title(EmptyTitle::new().child("Could not load suppliers"))
+                .title(
+                    EmptyTitle::new()
+                        .child(format!("Could not load {}", section.label().to_lowercase())),
+                )
                 .description(EmptyDescription::new().child(error.to_string())),
         )
         .child(
-            ComponentButton::new("retry-suppliers")
+            ComponentButton::new("retry-load")
                 .secondary()
                 .label("Retry")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.reload_suppliers();
-                    cx.notify();
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.reload_section(section, window, cx);
                 })),
         )
 }
@@ -3170,7 +3555,9 @@ fn workspace_data_table(
                                     this.supplier_delete_confirm = false;
                                     if compact {
                                         if let Some(supplier) = this
+                                            .data
                                             .suppliers
+                                            .items
                                             .iter()
                                             .find(|supplier| supplier.id == id)
                                             .cloned()
@@ -3219,7 +3606,9 @@ fn workspace_data_table(
                                     this.product_delete_confirm = false;
                                     if compact {
                                         if let Some(product) = this
+                                            .data
                                             .products
+                                            .items
                                             .iter()
                                             .find(|product| product.id == id)
                                             .cloned()
@@ -3417,10 +3806,8 @@ fn detail_panel(
     theme: Theme,
     state: &AppState,
     section: Section,
-    suppliers: &[Supplier],
-    products: &[Product],
-    price_entries: &[PriceEntry],
-    quotations: &[Quotation],
+    data: &Workspace,
+    user: &AuthUser,
     selected_supplier_id: Option<i64>,
     selected_product_id: Option<i64>,
     selected_price_entry_id: Option<i64>,
@@ -3431,17 +3818,17 @@ fn detail_panel(
     quotation_delete_confirm: bool,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
-    let selected_supplier = suppliers
-        .iter()
+    let selected_supplier = data
+        .suppliers
         .find(|supplier| Some(supplier.id) == selected_supplier_id);
-    let selected_product = products
-        .iter()
+    let selected_product = data
+        .products
         .find(|product| Some(product.id) == selected_product_id);
-    let selected_price = price_entries
-        .iter()
+    let selected_price = data
+        .price_entries
         .find(|entry| Some(entry.id) == selected_price_entry_id);
-    let selected_quotation = quotations
-        .iter()
+    let selected_quotation = data
+        .quotations
         .find(|quotation| Some(quotation.id) == selected_quotation_id);
 
     div()
@@ -3477,6 +3864,7 @@ fn detail_panel(
             this.child(product_detail_content(
                 theme,
                 selected_product,
+                user,
                 product_delete_confirm,
                 cx,
             ))
@@ -3485,7 +3873,8 @@ fn detail_panel(
             this.child(price_detail_content(
                 theme,
                 selected_price,
-                products,
+                &data.products.items,
+                user,
                 price_delete_confirm,
                 cx,
             ))
@@ -3494,6 +3883,7 @@ fn detail_panel(
             this.child(quotation_detail_content(
                 theme,
                 selected_quotation,
+                user,
                 quotation_delete_confirm,
                 cx,
             ))
@@ -3502,6 +3892,7 @@ fn detail_panel(
             this.child(supplier_detail_content(
                 theme,
                 selected_supplier,
+                user,
                 supplier_delete_confirm,
                 cx,
             ))
@@ -3568,6 +3959,7 @@ fn price_detail_content(
     theme: Theme,
     entry: Option<&PriceEntry>,
     products: &[Product],
+    user: &AuthUser,
     delete_confirm: bool,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
@@ -3610,27 +4002,31 @@ fn price_detail_content(
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(
-                            ComponentButton::new("price-edit")
-                                .primary()
-                                .label("Edit")
-                                .on_click({
-                                    let id = entry.id;
-                                    cx.listener(move |this, _, window, cx| {
-                                        this.open_price_edit_form(id, window, cx);
+                        .when(user.can(Permission::PriceEdit), |this| {
+                            this.child(
+                                ComponentButton::new("price-edit")
+                                    .primary()
+                                    .label("Edit")
+                                    .on_click({
+                                        let id = entry.id;
+                                        cx.listener(move |this, _, window, cx| {
+                                            this.open_price_edit_form(id, window, cx);
+                                            cx.notify();
+                                        })
+                                    }),
+                            )
+                        })
+                        .when(user.can(Permission::Delete), |this| {
+                            this.child(
+                                ComponentButton::new("price-delete")
+                                    .danger()
+                                    .label("Delete")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.price_delete_confirm = true;
                                         cx.notify();
-                                    })
-                                }),
-                        )
-                        .child(
-                            ComponentButton::new("price-delete")
-                                .danger()
-                                .label("Delete")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.price_delete_confirm = true;
-                                    cx.notify();
-                                })),
-                        ),
+                                    })),
+                            )
+                        }),
                 )
                 .when(delete_confirm, |this| {
                     this.child(confirm_delete_box(
@@ -3638,8 +4034,8 @@ fn price_detail_content(
                         "Delete this price entry?",
                         "price-delete-confirm",
                         "price-delete-cancel",
-                        cx.listener(|this, _, _, cx| {
-                            this.delete_selected_price_entry();
+                        cx.listener(|this, _, window, cx| {
+                            this.delete_selected_price_entry(window, cx);
                             cx.notify();
                         }),
                         cx.listener(|this, _, _, cx| {
@@ -3659,6 +4055,7 @@ fn price_detail_content(
 fn quotation_detail_content(
     theme: Theme,
     quotation: Option<&Quotation>,
+    user: &AuthUser,
     delete_confirm: bool,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
@@ -3699,15 +4096,17 @@ fn quotation_detail_content(
                                 })
                             }),
                     )
-                    .child(
-                        ComponentButton::new("quotation-delete")
-                            .danger()
-                            .label("Delete")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.quotation_delete_confirm = true;
-                                cx.notify();
-                            })),
-                    ),
+                    .when(user.can(Permission::Delete), |this| {
+                        this.child(
+                            ComponentButton::new("quotation-delete")
+                                .danger()
+                                .label("Delete")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.quotation_delete_confirm = true;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
             .when(delete_confirm, |this| {
                 this.child(confirm_delete_box(
@@ -3715,8 +4114,8 @@ fn quotation_detail_content(
                     "Delete this quotation?",
                     "quotation-delete-confirm",
                     "quotation-delete-cancel",
-                    cx.listener(|this, _, _, cx| {
-                        this.delete_selected_quotation();
+                    cx.listener(|this, _, window, cx| {
+                        this.delete_selected_quotation(window, cx);
                         cx.notify();
                     }),
                     cx.listener(|this, _, _, cx| {
@@ -3768,6 +4167,7 @@ fn confirm_delete_box(
 fn product_detail_content(
     theme: Theme,
     product: Option<&Product>,
+    user: &AuthUser,
     delete_confirm: bool,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
@@ -3823,7 +4223,7 @@ fn product_detail_content(
                             .secondary()
                             .label("New stock")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_stock_form(false);
+                                this.open_stock_form(StockDirection::Receive);
                                 cx.notify();
                             })),
                     )
@@ -3832,7 +4232,7 @@ fn product_detail_content(
                             .ghost()
                             .label("Withdraw")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_stock_form(true);
+                                this.open_stock_form(StockDirection::Withdraw);
                                 cx.notify();
                             })),
                     ),
@@ -3852,15 +4252,17 @@ fn product_detail_content(
                                 })
                             }),
                     )
-                    .child(
-                        ComponentButton::new("product-delete")
-                            .danger()
-                            .label("Delete")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.product_delete_confirm = true;
-                                cx.notify();
-                            })),
-                    ),
+                    .when(user.can(Permission::Delete), |this| {
+                        this.child(
+                            ComponentButton::new("product-delete")
+                                .danger()
+                                .label("Delete")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.product_delete_confirm = true;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
             .when(delete_confirm, |this| {
                 this.child(
@@ -3882,8 +4284,8 @@ fn product_detail_content(
                                     ComponentButton::new("product-delete-confirm")
                                         .danger()
                                         .label("Confirm delete")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.delete_selected_product();
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.delete_selected_product(window, cx);
                                             cx.notify();
                                         })),
                                 )
@@ -3920,6 +4322,7 @@ fn product_detail_content(
 fn supplier_detail_content(
     theme: Theme,
     supplier: Option<&Supplier>,
+    user: &AuthUser,
     delete_confirm: bool,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
@@ -3984,15 +4387,17 @@ fn supplier_detail_content(
                                 })
                             }),
                     )
-                    .child(
-                        ComponentButton::new("supplier-delete")
-                            .danger()
-                            .label("Delete")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.supplier_delete_confirm = true;
-                                cx.notify();
-                            })),
-                    ),
+                    .when(user.can(Permission::Delete), |this| {
+                        this.child(
+                            ComponentButton::new("supplier-delete")
+                                .danger()
+                                .label("Delete")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.supplier_delete_confirm = true;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
             .when(delete_confirm, |this| {
                 this.child(
@@ -4014,8 +4419,8 @@ fn supplier_detail_content(
                                     ComponentButton::new("supplier-delete-confirm")
                                         .danger()
                                         .label("Confirm delete")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.delete_selected_supplier();
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.delete_selected_supplier(window, cx);
                                             cx.notify();
                                         })),
                                 )

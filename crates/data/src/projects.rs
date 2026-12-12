@@ -1,6 +1,8 @@
 use anyhow::Result;
 use rusqlite::{params, Connection};
-use vassl_tools_core::{NewProject, Project, ProjectStatus};
+
+use crate::{session, write};
+use vassl_tools_core::{NewProject, Permission, Project, ProjectStatus};
 
 pub fn list_projects(conn: &Connection) -> Result<Vec<Project>> {
     let mut stmt = conn.prepare(
@@ -17,14 +19,17 @@ pub fn list_projects(conn: &Connection) -> Result<Vec<Project>> {
 }
 
 pub fn create_project(conn: &Connection, project: NewProject) -> Result<Project> {
-    let created_at = chrono::Utc::now().to_rfc3339();
-    conn.execute(
-        "INSERT INTO projects (name, client_name, client_address, client_attn, client_tel, description, status, created_at, \
-         date_started, date_completed, technicians, client_contact, vassl_contact, signedoff_date) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-        params![project.name, project.client_name, project.client_address, project.client_attn, project.client_tel, project.description, created_at, project.date_started, project.date_completed, project.technicians, project.client_contact, project.vassl_contact, project.signedoff_date],
-    )?;
-    get_project(conn, conn.last_insert_rowid())
+    write(conn, |conn| {
+        session::require(conn, &[Permission::Quotations])?;
+        let created_at = chrono::Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO projects (name, client_name, client_address, client_attn, client_tel, description, status, created_at, \
+             date_started, date_completed, technicians, client_contact, vassl_contact, signedoff_date) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'active', ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![project.name, project.client_name, project.client_address, project.client_attn, project.client_tel, project.description, created_at, project.date_started, project.date_completed, project.technicians, project.client_contact, project.vassl_contact, project.signedoff_date],
+        )?;
+        get_project(conn, conn.last_insert_rowid())
+    })
 }
 
 pub fn ensure_general_project(conn: &Connection) -> Result<Project> {

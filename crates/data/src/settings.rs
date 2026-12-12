@@ -2,11 +2,10 @@ use anyhow::Result;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
-use crate::{get_setting, set_setting};
+use crate::{get_setting, session, set_setting, write};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
-    pub current_user: String,
     pub pricebook_currency: String,
     pub pricebook_usd_to_jmd_rate: String,
     pub pricebook_default_margin: String,
@@ -19,7 +18,6 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            current_user: "Operations".into(),
             pricebook_currency: "USD".into(),
             pricebook_usd_to_jmd_rate: "157.50".into(),
             pricebook_default_margin: "30".into(),
@@ -34,7 +32,6 @@ impl Default for AppSettings {
 pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
     let defaults = AppSettings::default();
     Ok(AppSettings {
-        current_user: get_setting(conn, "current_user")?.unwrap_or(defaults.current_user),
         pricebook_currency: get_setting(conn, "pricebook.currency")?
             .unwrap_or(defaults.pricebook_currency),
         pricebook_usd_to_jmd_rate: get_setting(conn, "pricebook.usd_to_jmd_rate")?
@@ -52,9 +49,15 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
     })
 }
 
+/// Saves workspace defaults. Any signed-in user may change them.
 pub fn save_app_settings(conn: &Connection, settings: &AppSettings) -> Result<()> {
-    set_setting(conn, "current_user", &settings.current_user)?;
-    set_setting(conn, "general.user_name", &settings.current_user)?;
+    write(conn, |conn| {
+        session::require(conn, &[])?;
+        save_all(conn, settings)
+    })
+}
+
+fn save_all(conn: &Connection, settings: &AppSettings) -> Result<()> {
     set_setting(conn, "pricebook.currency", &settings.pricebook_currency)?;
     set_setting(
         conn,

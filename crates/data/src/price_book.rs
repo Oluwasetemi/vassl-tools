@@ -1,8 +1,8 @@
 use anyhow::Result;
 use rusqlite::{params, Connection};
-use vassl_tools_core::{selling_price, NewPriceEntry, PriceEntry};
+use vassl_tools_core::{selling_price, NewPriceEntry, Permission, PriceEntry};
 
-use crate::audit::log_audit;
+use crate::{audit::log_audit, session, write};
 
 pub fn list_price_entries(conn: &Connection) -> Result<Vec<PriceEntry>> {
     let mut stmt = conn.prepare(
@@ -52,88 +52,97 @@ pub fn list_price_entries_for_product(
 }
 
 pub fn create_price_entry(conn: &Connection, entry: NewPriceEntry) -> Result<PriceEntry> {
-    let selling = selling_price(
-        entry.cost_price_usd,
-        entry.duty_cost_usd,
-        entry.markup_percent,
-    )?;
-    conn.execute(
-        "INSERT INTO price_book_entries (product_id, quantity, cost_price_usd, duty_cost_usd, \
-         markup_percent, selling_price_usd, effective_date, notes, currency) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![
-            entry.product_id,
-            entry.quantity,
+    write(conn, |conn| {
+        session::require(conn, &[Permission::Pricebook])?;
+        let selling = selling_price(
             entry.cost_price_usd,
             entry.duty_cost_usd,
             entry.markup_percent,
-            selling,
-            entry.effective_date,
-            entry.notes,
-            entry.currency,
-        ],
-    )?;
-    let id = conn.last_insert_rowid();
-    let created = get_price_entry(conn, id)?;
-    log_audit(
-        conn,
-        "price_book_entries",
-        id,
-        "create",
-        Option::<&PriceEntry>::None,
-        Some(&created),
-    )?;
-    Ok(created)
+        )?;
+        conn.execute(
+            "INSERT INTO price_book_entries (product_id, quantity, cost_price_usd, duty_cost_usd, \
+             markup_percent, selling_price_usd, effective_date, notes, currency) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                entry.product_id,
+                entry.quantity,
+                entry.cost_price_usd,
+                entry.duty_cost_usd,
+                entry.markup_percent,
+                selling,
+                entry.effective_date,
+                entry.notes,
+                entry.currency,
+            ],
+        )?;
+        let id = conn.last_insert_rowid();
+        let created = get_price_entry(conn, id)?;
+        log_audit(
+            conn,
+            "price_book_entries",
+            id,
+            "create",
+            Option::<&PriceEntry>::None,
+            Some(&created),
+        )?;
+        Ok(created)
+    })
 }
 
 pub fn update_price_entry(conn: &Connection, id: i64, entry: NewPriceEntry) -> Result<PriceEntry> {
-    let old = get_price_entry(conn, id)?;
-    let selling = selling_price(
-        entry.cost_price_usd,
-        entry.duty_cost_usd,
-        entry.markup_percent,
-    )?;
-    conn.execute(
-        "UPDATE price_book_entries SET product_id = ?1, cost_price_usd = ?2, duty_cost_usd = ?3, \
-         markup_percent = ?4, selling_price_usd = ?5, effective_date = ?6, notes = ?7, currency = ?8, quantity = ?9 \
-         WHERE id = ?10",
-        params![
-            entry.product_id,
+    write(conn, |conn| {
+        session::require(conn, &[Permission::Pricebook, Permission::PriceEdit])?;
+        let old = get_price_entry(conn, id)?;
+        let selling = selling_price(
             entry.cost_price_usd,
             entry.duty_cost_usd,
             entry.markup_percent,
-            selling,
-            entry.effective_date,
-            entry.notes,
-            entry.currency,
-            entry.quantity,
+        )?;
+        conn.execute(
+            "UPDATE price_book_entries SET product_id = ?1, cost_price_usd = ?2, duty_cost_usd = ?3, \
+             markup_percent = ?4, selling_price_usd = ?5, effective_date = ?6, notes = ?7, currency = ?8, quantity = ?9 \
+             WHERE id = ?10",
+            params![
+                entry.product_id,
+                entry.cost_price_usd,
+                entry.duty_cost_usd,
+                entry.markup_percent,
+                selling,
+                entry.effective_date,
+                entry.notes,
+                entry.currency,
+                entry.quantity,
+                id,
+            ],
+        )?;
+        let updated = get_price_entry(conn, id)?;
+        log_audit(
+            conn,
+            "price_book_entries",
             id,
-        ],
-    )?;
-    let updated = get_price_entry(conn, id)?;
-    log_audit(
-        conn,
-        "price_book_entries",
-        id,
-        "update",
-        Some(&old),
-        Some(&updated),
-    )?;
-    Ok(updated)
+            "update",
+            Some(&old),
+            Some(&updated),
+        )?;
+        Ok(updated)
+    })
 }
 
 pub fn delete_price_entry(conn: &Connection, id: i64) -> Result<()> {
-    let old = get_price_entry(conn, id)?;
-    conn.execute("DELETE FROM price_book_entries WHERE id = ?1", [id])?;
-    log_audit(
-        conn,
-        "price_book_entries",
-        id,
-        "delete",
-        Some(&old),
-        Option::<&PriceEntry>::None,
-    )?;
-    Ok(())
+    write(conn, |conn| {
+        session::require(conn, &[Permission::Pricebook, Permission::Delete])?;
+        let old = get_price_entry(conn, id)?;
+        conn.execute("DELETE FROM price_book_entries WHERE id = ?1", [id])?;
+        log_audit(
+            conn,
+            "price_book_entries",
+            id,
+            "delete",
+            Some(&old),
+            Option::<&PriceEntry>::None,
+        )?;
+        Ok(())
+    })
 }
 
 pub fn get_price_entry(conn: &Connection, id: i64) -> Result<PriceEntry> {

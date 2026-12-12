@@ -1,16 +1,34 @@
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use rusqlite::Connection;
 
-const MIGRATIONS: &[&str] = &[
-    r#"CREATE TABLE IF NOT EXISTS schema_migrations (
+/// One forward-only schema step.
+///
+/// `version` is stored in `schema_migrations` and must never change once released: append new
+/// steps with the next version instead of editing or reordering old ones.
+struct Migration {
+    version: i64,
+    name: &'static str,
+    sql: &'static str,
+}
+
+const BOOKKEEPING: &str = r#"CREATE TABLE IF NOT EXISTS schema_migrations (
         version INTEGER PRIMARY KEY,
         applied_at TEXT NOT NULL
-    )"#,
-    r#"CREATE TABLE IF NOT EXISTS settings (
+    )"#;
+
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "create_settings",
+        sql: r#"CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY NOT NULL,
         value TEXT NOT NULL
     )"#,
-    r#"CREATE TABLE IF NOT EXISTS suppliers (
+    },
+    Migration {
+        version: 2,
+        name: "create_suppliers",
+        sql: r#"CREATE TABLE IF NOT EXISTS suppliers (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL,
         contact_person TEXT,
@@ -20,7 +38,11 @@ const MIGRATIONS: &[&str] = &[
         notes TEXT,
         created_at TEXT NOT NULL
     )"#,
-    r#"CREATE TABLE IF NOT EXISTS projects (
+    },
+    Migration {
+        version: 3,
+        name: "create_projects",
+        sql: r#"CREATE TABLE IF NOT EXISTS projects (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL,
         client_name TEXT NOT NULL,
@@ -37,7 +59,11 @@ const MIGRATIONS: &[&str] = &[
         vassl_contact TEXT,
         signedoff_date TEXT
     )"#,
-    r#"CREATE TABLE IF NOT EXISTS products (
+    },
+    Migration {
+        version: 4,
+        name: "create_products",
+        sql: r#"CREATE TABLE IF NOT EXISTS products (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         sku TEXT UNIQUE NOT NULL,
         name TEXT NOT NULL,
@@ -54,7 +80,11 @@ const MIGRATIONS: &[&str] = &[
         end_of_life INTEGER NOT NULL DEFAULT 0,
         replacement TEXT
     )"#,
-    r#"CREATE TABLE IF NOT EXISTS stock_entries (
+    },
+    Migration {
+        version: 5,
+        name: "create_stock_entries",
+        sql: r#"CREATE TABLE IF NOT EXISTS stock_entries (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         product_id INTEGER NOT NULL REFERENCES products(id),
         quantity REAL NOT NULL,
@@ -66,7 +96,11 @@ const MIGRATIONS: &[&str] = &[
         invoice_ref TEXT,
         notes TEXT
     )"#,
-    r#"CREATE TABLE IF NOT EXISTS quotations (
+    },
+    Migration {
+        version: 6,
+        name: "create_quotations",
+        sql: r#"CREATE TABLE IF NOT EXISTS quotations (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         project_id INTEGER NOT NULL REFERENCES projects(id),
         reference_number TEXT UNIQUE NOT NULL,
@@ -81,7 +115,11 @@ const MIGRATIONS: &[&str] = &[
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     )"#,
-    r#"CREATE TABLE IF NOT EXISTS quotation_items (
+    },
+    Migration {
+        version: 7,
+        name: "create_quotation_items",
+        sql: r#"CREATE TABLE IF NOT EXISTS quotation_items (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         quotation_id INTEGER NOT NULL REFERENCES quotations(id) ON DELETE CASCADE,
         product_id INTEGER REFERENCES products(id),
@@ -92,7 +130,11 @@ const MIGRATIONS: &[&str] = &[
         discount_percent REAL NOT NULL DEFAULT 0,
         total_usd REAL NOT NULL
     )"#,
-    r#"CREATE TABLE IF NOT EXISTS price_book_entries (
+    },
+    Migration {
+        version: 8,
+        name: "create_price_book_entries",
+        sql: r#"CREATE TABLE IF NOT EXISTS price_book_entries (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         product_id INTEGER NOT NULL REFERENCES products(id),
         quantity REAL NOT NULL DEFAULT 1,
@@ -104,7 +146,11 @@ const MIGRATIONS: &[&str] = &[
         notes TEXT,
         currency TEXT NOT NULL DEFAULT 'USD'
     )"#,
-    r#"CREATE TABLE IF NOT EXISTS users (
+    },
+    Migration {
+        version: 9,
+        name: "create_users",
+        sql: r#"CREATE TABLE IF NOT EXISTS users (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         username TEXT UNIQUE NOT NULL,
         password_hash TEXT NOT NULL,
@@ -118,7 +164,11 @@ const MIGRATIONS: &[&str] = &[
         is_active INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL
     )"#,
-    r#"CREATE TABLE IF NOT EXISTS audit_log (
+    },
+    Migration {
+        version: 10,
+        name: "create_audit_log",
+        sql: r#"CREATE TABLE IF NOT EXISTS audit_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         table_name TEXT NOT NULL,
         record_id INTEGER NOT NULL,
@@ -128,30 +178,88 @@ const MIGRATIONS: &[&str] = &[
         old_value TEXT,
         new_value TEXT
     )"#,
-    "CREATE INDEX IF NOT EXISTS idx_products_search ON products(sku, name, category)",
-    "CREATE INDEX IF NOT EXISTS idx_stock_entries_product ON stock_entries(product_id, acquired_at)",
-    "CREATE INDEX IF NOT EXISTS idx_quotations_project ON quotations(project_id, updated_at)",
-    "CREATE INDEX IF NOT EXISTS idx_price_book_product ON price_book_entries(product_id, effective_date)",
-    "CREATE INDEX IF NOT EXISTS idx_audit_log_changed_at ON audit_log(changed_at)",
+    },
+    Migration {
+        version: 11,
+        name: "index_products_search",
+        sql: "CREATE INDEX IF NOT EXISTS idx_products_search ON products(sku, name, category)",
+    },
+    Migration {
+        version: 12,
+        name: "index_stock_entries_product",
+        sql: "CREATE INDEX IF NOT EXISTS idx_stock_entries_product ON stock_entries(product_id, acquired_at)",
+    },
+    Migration {
+        version: 13,
+        name: "index_quotations_project",
+        sql: "CREATE INDEX IF NOT EXISTS idx_quotations_project ON quotations(project_id, updated_at)",
+    },
+    Migration {
+        version: 14,
+        name: "index_price_book_product",
+        sql: "CREATE INDEX IF NOT EXISTS idx_price_book_product ON price_book_entries(product_id, effective_date)",
+    },
+    Migration {
+        version: 15,
+        name: "index_audit_log_changed_at",
+        sql: "CREATE INDEX IF NOT EXISTS idx_audit_log_changed_at ON audit_log(changed_at)",
+    },
 ];
 
+/// Applies every pending migration, each inside its own transaction together with its
+/// `schema_migrations` row, so a crash can never leave a step half-applied or unrecorded.
 pub fn migrate(conn: &Connection) -> Result<()> {
-    conn.execute_batch(MIGRATIONS[0])?;
-    for (index, migration) in MIGRATIONS.iter().enumerate().skip(1) {
-        let version = index as i64;
-        let already_applied: bool = conn.query_row(
+    conn.execute_batch(BOOKKEEPING)?;
+    for migration in MIGRATIONS {
+        let applied: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
-            [version],
+            [migration.version],
             |row| row.get(0),
         )?;
-
-        if !already_applied {
-            conn.execute_batch(migration)?;
-            conn.execute(
-                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
-                (version, chrono::Utc::now().to_rfc3339()),
-            )?;
+        if applied {
+            continue;
         }
+
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(migration.sql).with_context(|| {
+            format!(
+                "migration {} ({}) failed",
+                migration.version, migration.name
+            )
+        })?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+            (migration.version, chrono::Utc::now().to_rfc3339()),
+        )?;
+        tx.commit()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_are_unique_and_ascending() {
+        let versions: Vec<i64> = MIGRATIONS.iter().map(|m| m.version).collect();
+        assert!(
+            versions.windows(2).all(|pair| pair[0] < pair[1]),
+            "{versions:?}"
+        );
+        assert_eq!(versions.first(), Some(&1));
+    }
+
+    #[test]
+    fn migrate_is_idempotent_and_records_each_step() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        let recorded: i64 = conn
+            .query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(recorded, MIGRATIONS.len() as i64);
+    }
 }

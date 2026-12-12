@@ -7235,10 +7235,14 @@ dependencies = [
  "argon2",
  "chrono",
  "dirs 5.0.1",
+ "futures-channel",
+ "futures-executor",
  "rand_core 0.6.4",
  "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
+ "thiserror 2.0.19",
  "vassl-tools-core",
 ]
 
@@ -7250,6 +7254,7 @@ dependencies = [
  "gpui-kit-assets",
  "gpui-pre",
  "gpui-pre-platform",
+ "vassl-tools-data",
  "vassl-tools-ui",
 ]
 

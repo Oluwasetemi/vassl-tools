@@ -1,8 +1,8 @@
 use anyhow::Result;
 use rusqlite::{params, Connection};
-use vassl_tools_core::{AcquisitionType, NewStockEntry, StockEntry};
+use vassl_tools_core::{AcquisitionType, NewStockEntry, Permission, StockEntry};
 
-use crate::audit::log_audit;
+use crate::{audit::log_audit, session, write};
 
 fn acquisition_type_to_str(value: &AcquisitionType) -> &'static str {
     match value {
@@ -21,35 +21,38 @@ fn acquisition_type_from_str(value: String) -> AcquisitionType {
 }
 
 pub fn create_stock_entry(conn: &Connection, entry: NewStockEntry) -> Result<StockEntry> {
-    conn.execute(
-        "INSERT INTO stock_entries \
-         (product_id, quantity, unit_cost_usd, supplier, acquired_at, acquisition_type, \
-          project_id, invoice_ref, notes) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![
-            entry.product_id,
-            entry.quantity,
-            entry.unit_cost_usd,
-            entry.supplier,
-            entry.acquired_at,
-            acquisition_type_to_str(&entry.acquisition_type),
-            entry.project_id,
-            entry.invoice_ref,
-            entry.notes,
-        ],
-    )?;
+    write(conn, |conn| {
+        session::require(conn, &[Permission::Inventory])?;
+        conn.execute(
+            "INSERT INTO stock_entries \
+             (product_id, quantity, unit_cost_usd, supplier, acquired_at, acquisition_type, \
+              project_id, invoice_ref, notes) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                entry.product_id,
+                entry.quantity,
+                entry.unit_cost_usd,
+                entry.supplier,
+                entry.acquired_at,
+                acquisition_type_to_str(&entry.acquisition_type),
+                entry.project_id,
+                entry.invoice_ref,
+                entry.notes,
+            ],
+        )?;
 
-    let id = conn.last_insert_rowid();
-    let created = get_stock_entry(conn, id)?;
-    log_audit(
-        conn,
-        "stock_entries",
-        id,
-        "create",
-        Option::<&StockEntry>::None,
-        Some(&created),
-    )?;
-    Ok(created)
+        let id = conn.last_insert_rowid();
+        let created = get_stock_entry(conn, id)?;
+        log_audit(
+            conn,
+            "stock_entries",
+            id,
+            "create",
+            Option::<&StockEntry>::None,
+            Some(&created),
+        )?;
+        Ok(created)
+    })
 }
 
 pub fn list_stock_entries_for_product(

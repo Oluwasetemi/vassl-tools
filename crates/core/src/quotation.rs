@@ -28,7 +28,6 @@ pub struct NewQuotation {
     pub discount_percent: f64,
     pub gct_percent: f64,
     pub validity_days: i64,
-    pub created_by: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
