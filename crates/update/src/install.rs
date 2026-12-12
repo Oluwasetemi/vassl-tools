@@ -565,10 +565,7 @@ mod tests {
                 .join("powershell.exe")
                 .as_os_str()
         );
-        assert_eq!(
-            powershell_executable(None),
-            PathBuf::from("powershell.exe")
-        );
+        assert_eq!(powershell_executable(None), PathBuf::from("powershell.exe"));
         let args: Vec<_> = cmd
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
