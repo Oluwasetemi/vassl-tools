@@ -62,7 +62,7 @@ pub(crate) fn section_icon(section: Section) -> IconName {
 }
 
 /// The page's main button, if the user may use it.
-fn primary_action(section: Section, user: &AuthUser) -> Option<&'static str> {
+pub(crate) fn primary_action(section: Section, user: &AuthUser) -> Option<&'static str> {
     match section {
         Section::Inventory => Some("New product"),
         Section::Pricebook => Some("New price"),

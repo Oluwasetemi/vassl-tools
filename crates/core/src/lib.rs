@@ -3,6 +3,7 @@ pub mod price_entry;
 pub mod product;
 pub mod project;
 pub mod quotation;
+pub mod search;
 pub mod supplier;
 
 pub use auth::{AccountStatus, AuthUser, Permission, Permissions};
@@ -15,6 +16,7 @@ pub use quotation::{
     line_total, round_cents, LineItemError, LineItemInput, NewQuotation, NewQuotationItem,
     Quotation, QuotationItem, QuotationStatus, QuotationTotals, DEPOSIT_SHARE,
 };
+pub use search::{search, SearchHit, SearchSources, SearchTarget, MAX_SEARCH_HITS};
 pub use supplier::{NewSupplier, Supplier};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
