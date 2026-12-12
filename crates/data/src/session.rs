@@ -85,7 +85,8 @@ pub(crate) fn require_authenticated(conn: &Connection) -> Result<AuthUser> {
 ///
 /// # Errors
 ///
-/// Fails when nobody is signed in, or the database cannot be read or written.
+/// Fails with [`AccessError`] when nobody is signed in, a password change is required, or a
+/// needed permission is missing, or when the session cannot be read from the database.
 pub fn require(conn: &Connection, needed: &[Permission]) -> Result<AuthUser> {
     let user = require_authenticated(conn)?;
     if user.must_change_password {

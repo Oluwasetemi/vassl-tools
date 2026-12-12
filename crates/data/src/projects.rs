@@ -26,8 +26,8 @@ pub fn list_projects(conn: &Connection) -> Result<Vec<Project>> {
 
 /// # Errors
 ///
-/// Fails when the signed-in user lacks the permission it needs, or the database cannot be read or
-/// written.
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn create_project(conn: &Connection, project: NewProject) -> Result<Project> {
     let project = project.normalized()?;
     write(conn, |conn| {
@@ -70,8 +70,8 @@ pub fn create_project(conn: &Connection, project: NewProject) -> Result<Project>
 
 /// # Errors
 ///
-/// Fails when the signed-in user lacks the permission it needs, or the database cannot be read or
-/// written.
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn update_project(conn: &Connection, id: i64, project: NewProject) -> Result<Project> {
     let project = project.normalized()?;
     write(conn, |conn| {
@@ -149,10 +149,13 @@ pub fn delete_project(conn: &Connection, id: i64) -> Result<()> {
     })
 }
 
+/// A lookup record: any signed-in user may read it (see the crate's read policy).
+///
 /// # Errors
 ///
-/// Fails when the database cannot be read or written.
+/// Fails when nobody is signed in, `id` does not exist, or the database cannot be read.
 pub fn get_project(conn: &Connection, id: i64) -> Result<Project> {
+    session::require(conn, &[])?;
     Ok(conn.query_row(
         &format!("SELECT {PROJECT_COLUMNS} FROM projects WHERE id = ?1"),
         [id],
@@ -222,5 +225,27 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.to_string(), "Enter a project name.");
+    }
+
+    #[test]
+    fn invalid_dates_are_refused_and_signed_out_reads_fail() {
+        let conn = signed_in_conn();
+        for bad_date in ["2026-02-29", "2026-1-5"] {
+            let err = create_project(
+                &conn,
+                NewProject {
+                    name: "Warehouse".into(),
+                    client_name: "Acme".into(),
+                    date_started: Some(bad_date.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+            assert!(err.to_string().contains("2026-12-31"), "{err}");
+        }
+
+        let created = project(&conn, "Allowed");
+        crate::sign_out(&conn).unwrap();
+        assert!(get_project(&conn, created.id).is_err());
     }
 }

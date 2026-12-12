@@ -5,11 +5,11 @@ use vassl_tools_core::{tables_with_kind_matching, AuditEntry, Permission};
 
 use crate::session::{self, AccessError};
 
-/// Records a change, attributed to the signed-in user. Fails when nobody is signed in.
+/// Records a change, attributed to the signed-in user.
 ///
 /// # Errors
 ///
-/// Fails when the database cannot be read or written.
+/// Fails when nobody is signed in, serialization fails, or the database cannot be read or written.
 pub fn log_audit<T: Serialize>(
     conn: &Connection,
     table_name: &str,
@@ -90,7 +90,7 @@ pub fn list_audit(conn: &Connection, filter: &str, limit: usize) -> Result<Audit
             .replace('%', "\\%")
             .replace('_', "\\_")
     );
-    let record_id = query.trim_start_matches('#').parse::<i64>().ok();
+    let record_id = query.strip_prefix('#').unwrap_or(&query).parse::<i64>().ok();
     let tables = serde_json::to_string(&tables_with_kind_matching(&query))?;
     let condition = "(?1 = '' \
          OR lower(changed_by) LIKE ?2 ESCAPE '\\' \
@@ -136,11 +136,13 @@ pub fn list_audit(conn: &Connection, filter: &str, limit: usize) -> Result<Audit
 }
 
 /// The newest entry, for the status bar. Its old and new values are left out.
+/// Requires administrator rights (see the crate's read policy).
 ///
 /// # Errors
 ///
-/// Fails when the database cannot be read or written.
+/// Fails when the signed-in user lacks administrator rights or the query fails.
 pub fn latest_audit(conn: &Connection) -> Result<Option<AuditEntry>> {
+    session::require(conn, &[Permission::Admin])?;
     let mut stmt = conn.prepare(
         "SELECT id, table_name, record_id, action, changed_by, changed_at, NULL, NULL \
          FROM audit_log ORDER BY id DESC LIMIT 1",
@@ -220,7 +222,9 @@ mod tests {
         sign_out(&conn).unwrap();
         sign_in(&conn, "clerk", "secret123").unwrap().unwrap();
         assert!(list_audit(&conn, "", 10).is_err());
+        assert!(latest_audit(&conn).is_err());
         sign_out(&conn).unwrap();
         assert!(list_audit(&conn, "", 10).is_err());
+        assert!(latest_audit(&conn).is_err());
     }
 }

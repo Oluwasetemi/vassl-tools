@@ -127,10 +127,13 @@ pub fn delete_supplier(conn: &Connection, id: i64) -> Result<()> {
     })
 }
 
+/// A lookup record: any signed-in user may read it (see the crate's read policy).
+///
 /// # Errors
 ///
-/// Fails when the database cannot be read or written.
+/// Fails when nobody is signed in, `id` does not exist, or the database cannot be read.
 pub fn get_supplier(conn: &Connection, id: i64) -> Result<Supplier> {
+    session::require(conn, &[])?;
     Ok(conn.query_row(
         "SELECT id, name, contact_person, email, phone, address, notes, created_at \
          FROM suppliers WHERE id = ?1",
@@ -242,5 +245,20 @@ mod tests {
                 .preferred_supplier_id,
             None
         );
+
+        let kept = create_supplier(
+            &conn,
+            NewSupplier {
+                name: "Hikvision".into(),
+                contact_person: None,
+                email: None,
+                phone: None,
+                address: None,
+                notes: None,
+            },
+        )
+        .unwrap();
+        crate::sign_out(&conn).unwrap();
+        assert!(get_supplier(&conn, kept.id).is_err());
     }
 }
