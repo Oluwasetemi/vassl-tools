@@ -407,7 +407,7 @@ impl RootView {
                 .session
                 .as_ref()
                 .is_some_and(|user| section.is_visible_to(user));
-        if !allowed {
+        if !allowed || (self.overlay_open() && !self.search.open) {
             return;
         }
         if self.search.open {
@@ -599,6 +599,12 @@ impl Render for RootView {
 }
 
 fn startup_error_screen(theme: Theme, error: &str) -> impl IntoElement {
+    let subtitle = if error.contains("restored") || error.contains("before-restore") {
+        "Check the details below and verify your data folder before restarting the app."
+    } else {
+        "Nothing was changed. Check that the disk is not full and that the \
+         data folder is writable, then restart the app."
+    };
     div()
         .flex()
         .size_full()
@@ -630,10 +636,7 @@ fn startup_error_screen(theme: Theme, error: &str) -> impl IntoElement {
                     div()
                         .text_size(px(13.))
                         .text_color(theme.muted_strong)
-                        .child(
-                            "Nothing was changed. Check that the disk is not full and that the \
-                             data folder is writable, then restart the app.",
-                        ),
+                        .child(subtitle),
                 )
                 .child(
                     div()

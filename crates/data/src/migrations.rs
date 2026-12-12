@@ -1,5 +1,7 @@
-use anyhow::{Context as _, Result};
+use anyhow::{bail, Context as _, Result};
 use rusqlite::Connection;
+
+pub(crate) const LATEST_VERSION: i64 = 16;
 
 /// One forward-only schema step.
 ///
@@ -204,12 +206,43 @@ const MIGRATIONS: &[Migration] = &[
         name: "index_audit_log_changed_at",
         sql: "CREATE INDEX IF NOT EXISTS idx_audit_log_changed_at ON audit_log(changed_at)",
     },
+    Migration {
+        version: 16,
+        name: "ensure_users_table",
+        // Early rewrite databases ran 14 positional migrations before `create_users` was inserted
+        // at version 9, so `schema_migrations` recorded 1..=15 without ever creating `users`.
+        sql: r#"CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT UNIQUE NOT NULL,
+        password_hash TEXT NOT NULL,
+        is_admin INTEGER NOT NULL DEFAULT 0,
+        can_inventory INTEGER NOT NULL DEFAULT 0,
+        can_pricebook INTEGER NOT NULL DEFAULT 0,
+        can_quotations INTEGER NOT NULL DEFAULT 0,
+        allow_delete INTEGER NOT NULL DEFAULT 0,
+        allow_price_edit INTEGER NOT NULL DEFAULT 0,
+        must_change_password INTEGER NOT NULL DEFAULT 0,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+    )"#,
+    },
 ];
 
 /// Applies every pending migration, each inside its own transaction together with its
 /// `schema_migrations` row, so a crash can never leave a step half-applied or unrecorded.
 pub fn migrate(conn: &Connection) -> Result<()> {
     conn.execute_batch(BOOKKEEPING)?;
+    let max_recorded: Option<i64> =
+        conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
+            row.get(0)
+        })?;
+    if let Some(max) = max_recorded.filter(|&version| version > LATEST_VERSION) {
+        bail!(
+            "This database was created by a newer version of VASSL Tools \
+             (schema version {max}, supported up to {LATEST_VERSION}). \
+             Update the app before opening it."
+        );
+    }
     for migration in MIGRATIONS {
         let applied: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
@@ -261,5 +294,37 @@ mod tests {
             })
             .unwrap();
         assert_eq!(recorded, MIGRATIONS.len() as i64);
+    }
+
+    #[test]
+    fn latest_version_matches_last_migration() {
+        assert_eq!(MIGRATIONS.last().map(|m| m.version), Some(LATEST_VERSION));
+    }
+
+    #[test]
+    fn migrate_rejects_newer_schema_versions() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, '2026-01-01T00:00:00Z')",
+            [LATEST_VERSION + 1],
+        )
+        .unwrap();
+        let err = migrate(&conn).unwrap_err();
+        assert!(err.to_string().contains("newer version"), "{err}");
+    }
+
+    #[test]
+    fn migrate_heals_missing_users_table_when_versions_1_to_15_are_recorded() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        conn.execute_batch(
+            "DROP TABLE users;
+             DELETE FROM schema_migrations WHERE version = 16;",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+        assert_eq!(crate::user_count(&conn).unwrap(), 0);
     }
 }

@@ -1,8 +1,9 @@
 //! One-time import from the previous VASSL Tools release.
 //!
-//! The old app kept its database at `<data dir>/Vassl/db/0-<channel>/db.sqlite`. Its tables use
-//! the same names and columns as this schema, so the import copies rows across with their ids
-//! intact, inside one transaction. It runs only into an empty database and only once.
+//! The last legacy release kept its database at `<data_local_dir>/VASSL/0-global/db.sqlite`,
+//! while earlier releases used `<data_dir>/Vassl/db/0-<channel>/db.sqlite`. Its tables use the
+//! same names and columns as this schema, so the import copies rows across with their ids intact,
+//! inside one transaction. It runs only into an empty database and only once.
 
 use anyhow::{bail, Context as _, Result};
 use rusqlite::Connection;
@@ -70,31 +71,71 @@ impl ImportReport {
     }
 }
 
-/// Old database locations under `data_dir`, most recently used first.
-pub fn legacy_candidates(data_dir: &Path) -> Vec<PathBuf> {
-    let mut found: Vec<(std::time::SystemTime, PathBuf)> = RELEASE_CHANNELS
-        .iter()
-        .map(|channel| {
-            data_dir
-                .join("Vassl")
-                .join("db")
-                .join(format!("0-{channel}"))
-                .join("db.sqlite")
+/// Old database locations, checking `<data_local_dir>/VASSL/0-global/db.sqlite` first and
+/// falling back to channel databases sorted most recently used first.
+pub fn legacy_candidates_in(
+    data_local_dir: Option<&Path>,
+    data_dir: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut results = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_if_new = |path: PathBuf| {
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return;
+        };
+        if !meta.is_file() {
+            return;
+        }
+        let key = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if seen.insert(key) {
+            results.push(path);
+        }
+    };
+
+    for dir in [data_local_dir, data_dir].into_iter().flatten() {
+        push_if_new(dir.join("VASSL").join("0-global").join("db.sqlite"));
+    }
+
+    let mut channel_found: Vec<(std::time::SystemTime, PathBuf)> = [data_dir, data_local_dir]
+        .into_iter()
+        .flatten()
+        .flat_map(|dir| {
+            RELEASE_CHANNELS.iter().map(move |channel| {
+                dir.join("Vassl")
+                    .join("db")
+                    .join(format!("0-{channel}"))
+                    .join("db.sqlite")
+            })
         })
         .filter_map(|path| {
-            let modified = std::fs::metadata(&path)
-                .and_then(|meta| meta.modified())
-                .ok()?;
+            let meta = std::fs::metadata(&path).ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            let modified = meta.modified().ok()?;
             Some((modified, path))
         })
         .collect();
-    found.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
-    found.into_iter().map(|(_, path)| path).collect()
+    channel_found.sort_by_key(|(modified, _)| std::cmp::Reverse(*modified));
+    for (_, path) in channel_found {
+        push_if_new(path);
+    }
+    results
+}
+
+/// Old database locations under `data_dir`, most recently used first.
+pub fn legacy_candidates(data_dir: &Path) -> Vec<PathBuf> {
+    legacy_candidates_in(Some(data_dir), Some(data_dir))
 }
 
 /// The old app's database on this machine, if there is one.
 pub fn find_legacy_database() -> Option<PathBuf> {
-    legacy_candidates(&dirs::data_dir()?).into_iter().next()
+    legacy_candidates_in(
+        dirs::data_local_dir().as_deref(),
+        dirs::data_dir().as_deref(),
+    )
+    .into_iter()
+    .next()
 }
 
 /// Imports `source` into `conn` when `conn` is empty and nothing was imported before.
@@ -194,6 +235,7 @@ fn copy_all(conn: &mut Connection, source: &Path) -> Result<ImportReport> {
     }
 
     repair_dangling_references(&tx)?;
+    normalize_legacy_exchange_rates(&tx)?;
     let broken: i64 = tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |row| {
         row.get(0)
     })?;
@@ -244,6 +286,22 @@ fn repair_dangling_references(conn: &Connection) -> Result<()> {
             [project_id],
         )?;
     }
+    Ok(())
+}
+
+/// The legacy app treated `<= 0` and `156` as "use the configured USD→JMD rate".
+/// Normalize those sentinels during legacy import without altering rewrite quotations.
+fn normalize_legacy_exchange_rates(conn: &Connection) -> Result<()> {
+    const DEFAULT_EXCHANGE_RATE_JMD: f64 = 157.5;
+    let configured = get_setting(conn, "pricebook.usd_to_jmd_rate")?
+        .and_then(|raw| raw.trim().parse::<f64>().ok())
+        .filter(|rate| rate.is_finite() && *rate > 0.0)
+        .unwrap_or(DEFAULT_EXCHANGE_RATE_JMD);
+    conn.execute(
+        "UPDATE quotations SET exchange_rate_jmd = ?1 \
+         WHERE exchange_rate_jmd <= 0 OR ABS(exchange_rate_jmd - 156.0) < 0.01",
+        [configured],
+    )?;
     Ok(())
 }
 
@@ -444,5 +502,58 @@ mod tests {
         std::fs::create_dir_all(stable.parent().unwrap()).unwrap();
         std::fs::write(&stable, b"").unwrap();
         assert_eq!(legacy_candidates(dir.path()), vec![stable]);
+    }
+
+    #[test]
+    fn finds_global_legacy_database_before_channel_databases() {
+        let local_dir = tempfile::tempdir().unwrap();
+        let roaming_dir = tempfile::tempdir().unwrap();
+        let channel = roaming_dir.path().join("Vassl/db/0-stable/db.sqlite");
+        std::fs::create_dir_all(channel.parent().unwrap()).unwrap();
+        std::fs::write(&channel, b"channel").unwrap();
+
+        let global = local_dir.path().join("VASSL/0-global/db.sqlite");
+        std::fs::create_dir_all(global.parent().unwrap()).unwrap();
+        std::fs::write(&global, b"global").unwrap();
+
+        assert_eq!(
+            legacy_candidates_in(Some(local_dir.path()), Some(roaming_dir.path())),
+            vec![global, channel]
+        );
+    }
+
+    #[test]
+    fn normalizes_legacy_zero_and_sentinel_exchange_rates() {
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = dir.path().join("db.sqlite");
+        write_legacy_db(&legacy);
+        Connection::open(&legacy)
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE quotations ADD COLUMN exchange_rate_jmd REAL NOT NULL DEFAULT 0;
+                 INSERT INTO settings VALUES ('pricebook.usd_to_jmd_rate', '158.25');
+                 INSERT INTO projects (id, name, client_name, created_at)
+                    VALUES (20, 'Site', 'Acme', '2025-01-01');
+                 INSERT INTO quotations (id, project_id, reference_number, exchange_rate_jmd, created_by, created_at, updated_at)
+                    VALUES (10, 20, 'OLD-2025-0010', 0.0, 'ops', '2025-01-03', '2025-01-03'),
+                           (11, 20, 'OLD-2025-0011', 156.0, 'ops', '2025-01-03', '2025-01-03'),
+                           (12, 20, 'OLD-2025-0012', 162.0, 'ops', '2025-01-03', '2025-01-03');",
+            )
+            .unwrap();
+
+        let target = dir.path().join("vassl.db");
+        let (db, _) = DbExecutor::open_with_import(&target, Some(legacy)).unwrap();
+        let quotations = block_on(db.submit(|conn| list_quotations(conn))).unwrap();
+        let rate_for = |id: i64| {
+            quotations
+                .iter()
+                .find(|quote| quote.id == id)
+                .unwrap()
+                .exchange_rate_jmd
+        };
+        assert!((rate_for(5) - 158.25).abs() < 1e-6);
+        assert!((rate_for(10) - 158.25).abs() < 1e-6);
+        assert!((rate_for(11) - 158.25).abs() < 1e-6);
+        assert!((rate_for(12) - 162.0).abs() < 1e-6);
     }
 }

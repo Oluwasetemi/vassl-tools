@@ -1,12 +1,18 @@
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
-use anyhow::{ensure, Context as _, Result};
+use anyhow::{bail, ensure, Context as _, Result};
 use semver::Version;
 use sha2::{Digest as _, Sha256};
 
 use crate::Update;
+
+pub const EXPECTED_BUNDLE_ID: &str = "dev.oluwasetemi.vassl-tools";
+const DOWNLOAD_SIZE_MARGIN: u64 = 16 * 1024 * 1024;
+const DEFAULT_MAX_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_DOWNLOAD_DURATION: Duration = Duration::from_secs(300);
 
 /// A downloaded, verified update archive.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,12 +30,17 @@ fn cache_dir() -> PathBuf {
 }
 
 /// Downloads `update`'s archive, calling `progress` with a percentage as it arrives, and
-/// checks it against the published checksum when there is one.
+/// checks it against the mandatory published SHA-256 checksum.
 pub fn download(update: &Update, current: &Version, progress: &dyn Fn(u8)) -> Result<Download> {
     let dir = cache_dir().join(update.version.to_string());
     fs::create_dir_all(&dir).with_context(|| format!("Could not create {}", dir.display()))?;
     let archive = dir.join(&update.asset_name);
     let agent = crate::agent(current);
+    let max_bytes = if update.size > 0 {
+        update.size.saturating_add(DOWNLOAD_SIZE_MARGIN)
+    } else {
+        DEFAULT_MAX_DOWNLOAD_BYTES
+    };
 
     let response = agent
         .get(&update.download_url)
@@ -39,22 +50,44 @@ pub fn download(update: &Update, current: &Version, progress: &dyn Fn(u8)) -> Re
         .header("Content-Length")
         .and_then(|value| value.parse::<u64>().ok())
         .or((update.size > 0).then_some(update.size));
+    if let Some(content_len) = total {
+        ensure!(
+            content_len <= max_bytes,
+            "The update download ({content_len} bytes) exceeds the expected size limit ({max_bytes} bytes)"
+        );
+    }
     let partial = archive.with_extension("part");
     let mut file = fs::File::create(&partial)?;
     let mut hasher = Sha256::new();
     let mut reader = response.into_reader();
     let mut buffer = vec![0; 64 * 1024];
     let mut received = 0u64;
+    let started = Instant::now();
     loop {
-        let read = reader
-            .read(&mut buffer)
-            .context("The download was interrupted")?;
+        if started.elapsed() > MAX_DOWNLOAD_DURATION {
+            drop(file);
+            let _ = fs::remove_file(&partial);
+            bail!("The download timed out");
+        }
+        let read = match reader.read(&mut buffer) {
+            Ok(read) => read,
+            Err(err) => {
+                drop(file);
+                let _ = fs::remove_file(&partial);
+                return Err(err).context("The download was interrupted");
+            }
+        };
         if read == 0 {
             break;
         }
+        received = received.saturating_add(read as u64);
+        if received > max_bytes {
+            drop(file);
+            let _ = fs::remove_file(&partial);
+            bail!("The update download exceeded its expected size limit");
+        }
         file.write_all(&buffer[..read])?;
         hasher.update(&buffer[..read]);
-        received += read as u64;
         if let Some(total) = total.filter(|total| *total > 0) {
             progress(percent(received, total));
         }
@@ -62,17 +95,18 @@ pub fn download(update: &Update, current: &Version, progress: &dyn Fn(u8)) -> Re
     file.sync_all()?;
     drop(file);
 
-    if let Some(url) = &update.checksum_url {
-        let published = agent
-            .get(url)
-            .call()
-            .context("Could not fetch the update's checksum")?
-            .into_string()?;
-        if let Err(err) = verify_checksum(&published, &hasher.finalize()) {
+    let published = match agent.get(&update.checksum_url).call() {
+        Ok(resp) => resp.into_string()?,
+        Err(err) => {
             let _ = fs::remove_file(&partial);
-            return Err(err);
+            return Err(err).context("Could not fetch the update's checksum");
         }
+    };
+    if let Err(err) = verify_checksum(&published, &hasher.finalize()) {
+        let _ = fs::remove_file(&partial);
+        return Err(err);
     }
+
     fs::rename(&partial, &archive)?;
     progress(100);
     Ok(Download {
@@ -101,9 +135,9 @@ fn verify_checksum(published: &str, actual: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Unpacks `archive` and puts it in place of the running app, `running_exe`.
+/// Unpacks `archive`, verifies identity/version/signature, and puts it in place of `running_exe`.
 /// Returns the path to start again with.
-pub fn install(archive: &Path, running_exe: &Path) -> Result<PathBuf> {
+pub fn install(archive: &Path, running_exe: &Path, expected_version: &Version) -> Result<PathBuf> {
     let staging = archive
         .parent()
         .context("The update has no folder")?
@@ -121,7 +155,7 @@ pub fn install(archive: &Path, running_exe: &Path) -> Result<PathBuf> {
     let restart = if cfg!(target_os = "windows") {
         replace_executable(&staging, running_exe)
     } else {
-        replace_app_bundle(&staging, running_exe)
+        replace_app_bundle(&staging, running_exe, expected_version)
     };
     // Unpacked copies are large; the archive can go once it is installed.
     let _ = fs::remove_dir_all(&staging);
@@ -133,19 +167,26 @@ pub fn install(archive: &Path, running_exe: &Path) -> Result<PathBuf> {
 
 /// Swaps the `.app` bundle that holds `running_exe` for the one in `unpacked`.
 ///
-/// The new bundle is copied next to the old one first, so the final step is two renames on
-/// the same volume, and a failure before then leaves the installed app untouched.
-fn replace_app_bundle(unpacked: &Path, running_exe: &Path) -> Result<PathBuf> {
+/// The new bundle is validated and copied next to the old one first, so the final step is two
+/// renames on the same volume, and a failure before then leaves the installed app untouched.
+fn replace_app_bundle(
+    unpacked: &Path,
+    running_exe: &Path,
+    expected_version: &Version,
+) -> Result<PathBuf> {
     let installed = running_exe
         .ancestors()
         .find(|path| path.extension().is_some_and(|ext| ext == "app"))
         .context("Updates install only into an app bundle; this build is not running from one")?
         .to_path_buf();
+    check_install_location_writable(&installed)?;
+
     let new_app = fs::read_dir(unpacked)?
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .find(|path| path.extension().is_some_and(|ext| ext == "app"))
         .context("The update does not contain an app")?;
+    validate_staged_bundle(&installed, &new_app, expected_version)?;
 
     let incoming = sibling(&installed, "new");
     let outgoing = sibling(&installed, "old");
@@ -164,6 +205,172 @@ fn replace_app_bundle(unpacked: &Path, running_exe: &Path) -> Result<PathBuf> {
     }
     let _ = fs::remove_dir_all(&outgoing);
     Ok(installed)
+}
+
+fn check_install_location_writable(installed: &Path) -> Result<()> {
+    let text = installed.to_string_lossy();
+    if text.contains("/AppTranslocation/") || text.starts_with("/Volumes/") {
+        bail!(
+            "VASSL Tools is running from a read-only or translocated location ({}). \
+             Move VASSL Tools.app to /Applications before updating.",
+            installed.display()
+        );
+    }
+    let parent = installed
+        .parent()
+        .context("The app bundle has no parent folder")?;
+    let probe = parent.join(format!(".vassl-update-check-{}", std::process::id()));
+    match OpenOptions::new().write(true).create_new(true).open(&probe) {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(_) => bail!(
+            "Cannot write to {} (move VASSL Tools.app to /Applications or check permissions before updating).",
+            parent.display()
+        ),
+    }
+}
+
+fn validate_staged_bundle(
+    installed: &Path,
+    new_app: &Path,
+    expected_version: &Version,
+) -> Result<()> {
+    let exe = new_app.join("Contents/MacOS/vassl-tools");
+    ensure!(
+        exe.is_file(),
+        "The update bundle does not contain the VASSL Tools executable"
+    );
+
+    let plist_path = new_app.join("Contents/Info.plist");
+    let plist = read_plist_text(&plist_path)?;
+    let bundle_id = plist_string(&plist, "CFBundleIdentifier")
+        .context("The update bundle is missing CFBundleIdentifier")?;
+    ensure!(
+        bundle_id == EXPECTED_BUNDLE_ID,
+        "Refusing update with unexpected bundle identifier \"{bundle_id}\" (expected \"{EXPECTED_BUNDLE_ID}\")"
+    );
+
+    if let Some(full) = plist_string(&plist, "VASSLFullVersion") {
+        let parsed = Version::parse(&full)
+            .with_context(|| format!("Invalid VASSLFullVersion \"{full}\" in update bundle"))?;
+        ensure!(
+            parsed == *expected_version,
+            "Refusing update: bundle version {parsed} does not match expected version {expected_version}"
+        );
+    } else {
+        let short = plist_string(&plist, "CFBundleShortVersionString")
+            .context("The update bundle is missing CFBundleShortVersionString")?;
+        let expected_base = format!(
+            "{}.{}.{}",
+            expected_version.major, expected_version.minor, expected_version.patch
+        );
+        let matches = short == expected_version.to_string()
+            || (!expected_version.pre.is_empty() && short == expected_base);
+        ensure!(
+            matches,
+            "Refusing update: bundle version \"{short}\" does not match expected version {expected_version}"
+        );
+    }
+
+    verify_macos_code_signature(installed, new_app)?;
+    Ok(())
+}
+
+fn read_plist_text(path: &Path) -> Result<String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(_) => {
+            #[cfg(target_os = "macos")]
+            {
+                let output = std::process::Command::new("plutil")
+                    .args(["-convert", "xml1", "-o", "-"])
+                    .arg(path)
+                    .output()
+                    .with_context(|| format!("Could not read {}", path.display()))?;
+                ensure!(
+                    output.status.success(),
+                    "Could not parse {}",
+                    path.display()
+                );
+                String::from_utf8(output.stdout).context("Info.plist is not UTF-8 XML")
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                fs::read_to_string(path)
+                    .with_context(|| format!("Could not read {}", path.display()))
+            }
+        }
+    }
+}
+
+fn plist_string(xml: &str, key: &str) -> Option<String> {
+    let needle = format!("<key>{key}</key>");
+    let start = xml.find(&needle)? + needle.len();
+    let rest = xml[start..].trim_start();
+    let after_open = rest.strip_prefix("<string>")?;
+    let end = after_open.find("</string>")?;
+    Some(after_open[..end].trim().to_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn verify_macos_code_signature(installed: &Path, new_app: &Path) -> Result<()> {
+    use std::process::Command;
+
+    let installed_signed = Command::new("codesign")
+        .arg("--verify")
+        .arg(installed)
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if !installed_signed {
+        return Ok(());
+    }
+    let verify_new = Command::new("codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(new_app)
+        .output()
+        .context("Could not run codesign verification")?;
+    ensure!(
+        verify_new.status.success(),
+        "Update code signature verification failed: {}",
+        String::from_utf8_lossy(&verify_new.stderr).trim()
+    );
+
+    let installed_team = codesign_team_id(installed)?;
+    let new_team = codesign_team_id(new_app)?;
+    if installed_team != "not set" {
+        ensure!(
+            installed_team == new_team,
+            "Update Team ID \"{new_team}\" does not match installed Team ID \"{installed_team}\""
+        );
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn codesign_team_id(bundle: &Path) -> Result<String> {
+    let output = std::process::Command::new("codesign")
+        .args(["-dvv"])
+        .arg(bundle)
+        .output()
+        .with_context(|| format!("Could not inspect signature of {}", bundle.display()))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("TeamIdentifier="))
+        .map(|id| id.trim().to_owned())
+        .with_context(|| {
+            format!(
+                "Missing TeamIdentifier in signature of {}",
+                bundle.display()
+            )
+        })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn verify_macos_code_signature(_installed: &Path, _new_app: &Path) -> Result<()> {
+    Ok(())
 }
 
 /// Swaps `running_exe` for the executable in `unpacked` (Windows lets a running program be
@@ -248,10 +455,24 @@ mod tests {
     }
 
     fn write_app(root: &Path, marker: &str) -> PathBuf {
+        write_app_with(root, marker, EXPECTED_BUNDLE_ID, "0.2.0")
+    }
+
+    fn write_app_with(root: &Path, marker: &str, bundle_id: &str, version: &str) -> PathBuf {
         let app = root.join("VASSL Tools.app");
         let macos = app.join("Contents/MacOS");
         fs::create_dir_all(&macos).unwrap();
         fs::write(macos.join("vassl-tools"), marker).unwrap();
+        let short = version.split('-').next().unwrap_or(version);
+        let plist = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <plist version=\"1.0\"><dict>\n\
+             <key>CFBundleIdentifier</key><string>{bundle_id}</string>\n\
+             <key>CFBundleShortVersionString</key><string>{short}</string>\n\
+             <key>VASSLFullVersion</key><string>{version}</string>\n\
+             </dict></plist>\n"
+        );
+        fs::write(app.join("Contents/Info.plist"), plist).unwrap();
         app
     }
 
@@ -273,7 +494,7 @@ mod tests {
         fs::create_dir_all(archive.parent().unwrap()).unwrap();
         zip_tree(&build, &archive);
 
-        let restart = install(&archive, &running).unwrap();
+        let restart = install(&archive, &running, &Version::new(0, 2, 0)).unwrap();
         assert_eq!(restart, installed);
         assert_eq!(fs::read_to_string(&running).unwrap(), "new");
         assert!(fs::symlink_metadata(installed.join("Contents/Current"))
@@ -289,9 +510,80 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let unpacked = dir.path().join("unpacked");
         write_app(&unpacked, "new");
-        let err = replace_app_bundle(&unpacked, &dir.path().join("target/debug/vassl-tools"))
-            .unwrap_err();
+        let err = replace_app_bundle(
+            &unpacked,
+            &dir.path().join("target/debug/vassl-tools"),
+            &Version::new(0, 2, 0),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("app bundle"));
+    }
+
+    #[test]
+    fn rejects_bundle_with_wrong_identifier() {
+        let dir = tempfile::tempdir().unwrap();
+        let installed = write_app(&dir.path().join("Applications"), "old");
+        let running = installed.join("Contents/MacOS/vassl-tools");
+        let unpacked = dir.path().join("unpacked");
+        write_app_with(&unpacked, "legacy", "com.kamalu.vassl", "1.0.0");
+
+        let err = replace_app_bundle(&unpacked, &running, &Version::new(1, 0, 0)).unwrap_err();
+        assert!(err.to_string().contains("bundle identifier"), "{err:#}");
+        assert_eq!(fs::read_to_string(&running).unwrap(), "old");
+    }
+
+    #[test]
+    fn rejects_bundle_with_mismatched_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let installed = write_app(&dir.path().join("Applications"), "old");
+        let running = installed.join("Contents/MacOS/vassl-tools");
+        let unpacked = dir.path().join("unpacked");
+        write_app_with(&unpacked, "new", EXPECTED_BUNDLE_ID, "0.1.0");
+
+        let err = replace_app_bundle(&unpacked, &running, &Version::new(0, 2, 0)).unwrap_err();
+        assert!(err.to_string().contains("version"), "{err:#}");
+        assert_eq!(fs::read_to_string(&running).unwrap(), "old");
+    }
+
+    #[test]
+    fn rejects_translocated_install_path_with_clear_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let unpacked = dir.path().join("unpacked");
+        write_app(&unpacked, "new");
+        let translocated = PathBuf::from(
+            "/private/var/folders/xx/AppTranslocation/1234/d/VASSL Tools.app/Contents/MacOS/vassl-tools",
+        );
+        let err = replace_app_bundle(&unpacked, &translocated, &Version::new(0, 2, 0)).unwrap_err();
+        assert!(err.to_string().contains("/Applications"), "{err:#}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rejects_unsigned_update_over_signed_installed_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let installed = write_app(&dir.path().join("Applications"), "old");
+        fs::copy(
+            std::env::current_exe().unwrap(),
+            installed.join("Contents/MacOS/vassl-tools"),
+        )
+        .unwrap();
+        let sign = std::process::Command::new("codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(&installed)
+            .output()
+            .unwrap();
+        assert!(
+            sign.status.success(),
+            "codesign failed: {}",
+            String::from_utf8_lossy(&sign.stderr)
+        );
+
+        let running = installed.join("Contents/MacOS/vassl-tools");
+        let unpacked = dir.path().join("unpacked");
+        write_app(&unpacked, "unsigned-new");
+
+        let err = replace_app_bundle(&unpacked, &running, &Version::new(0, 2, 0)).unwrap_err();
+        assert!(err.to_string().contains("signature"), "{err:#}");
     }
 
     #[test]

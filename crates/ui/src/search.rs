@@ -65,7 +65,7 @@ pub(crate) fn hits_for(query: &str, data: &Workspace, user: &AuthUser) -> Vec<Se
 
 impl RootView {
     pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.session.is_none() || self.auth_gate().is_some() || self.search.open {
+        if self.session.is_none() || self.auth_gate().is_some() || self.overlay_open() {
             return;
         }
         self.search.open = true;
@@ -156,10 +156,11 @@ impl RootView {
         div()
             .absolute()
             .inset_0()
+            .occlude()
             .flex()
             .justify_center()
             .pt(px(96.))
-            .bg(gpui::rgba(0x00000080))
+            .bg(gpui::rgba(0x00000099))
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.close_search(window, cx)),
@@ -174,7 +175,7 @@ impl RootView {
                     .rounded(px(16.))
                     .border_1()
                     .border_color(theme.border)
-                    .bg(theme.surface_raised)
+                    .bg(theme.modal_bg)
                     .shadow_lg()
                     // Clicks inside the palette must not reach the backdrop.
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())

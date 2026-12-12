@@ -110,6 +110,7 @@ pub fn create_first_admin(conn: &Connection, username: &str, password: &str) -> 
                 is_admin: true,
                 permissions: Permissions::ALL,
             },
+            false,
         )?;
         session::start(conn, id)?;
         let user = get_user(conn, id)?;
@@ -118,11 +119,12 @@ pub fn create_first_admin(conn: &Connection, username: &str, password: &str) -> 
     })
 }
 
-/// Creates a user. Requires administrator rights.
+/// Creates a user. Requires administrator rights. New staff accounts must change their
+/// temporary password at first sign-in.
 pub fn create_user(conn: &Connection, user: &NewUser) -> Result<AuthUser> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Admin])?;
-        let id = insert_user(conn, user)?;
+        let id = insert_user(conn, user, !user.is_admin)?;
         let created = get_user(conn, id)?;
         log_audit(
             conn,
@@ -136,7 +138,7 @@ pub fn create_user(conn: &Connection, user: &NewUser) -> Result<AuthUser> {
     })
 }
 
-fn insert_user(conn: &Connection, user: &NewUser) -> Result<i64> {
+fn insert_user(conn: &Connection, user: &NewUser, must_change_password: bool) -> Result<i64> {
     let username = user.username.trim();
     if username.chars().count() < MIN_USERNAME_LEN {
         bail!("Username must be at least {MIN_USERNAME_LEN} characters.");
@@ -146,8 +148,8 @@ fn insert_user(conn: &Connection, user: &NewUser) -> Result<i64> {
     let p = user.permissions;
     conn.execute(
         "INSERT INTO users (username, password_hash, is_admin, can_inventory, can_pricebook, \
-         can_quotations, allow_delete, allow_price_edit, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+         can_quotations, allow_delete, allow_price_edit, must_change_password, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             username,
             hash,
@@ -157,6 +159,7 @@ fn insert_user(conn: &Connection, user: &NewUser) -> Result<i64> {
             p.quotations,
             p.delete,
             p.price_edit,
+            must_change_password,
             chrono::Utc::now().to_rfc3339(),
         ],
     )
@@ -262,10 +265,13 @@ pub fn reset_password(conn: &Connection, id: i64, password: &str) -> Result<()> 
     write(conn, |conn| {
         session::require(conn, &[Permission::Admin])?;
         let hash = hash_password(password)?;
-        conn.execute(
+        let changed = conn.execute(
             "UPDATE users SET password_hash = ?1, must_change_password = 1 WHERE id = ?2",
             params![hash, id],
         )?;
+        if changed == 0 {
+            bail!("user {id} not found");
+        }
         log_audit(conn, "users", id, "reset_password", None::<&AuthUser>, None)?;
         Ok(())
     })
@@ -279,7 +285,7 @@ pub fn change_own_password(
 ) -> Result<AuthUser> {
     validate_password(new_password)?;
     write(conn, |conn| {
-        let user = session::require(conn, &[])?;
+        let user = session::require_authenticated(conn)?;
         let stored: String = conn
             .query_row(
                 "SELECT password_hash FROM users WHERE id = ?1",
@@ -397,8 +403,64 @@ mod tests {
         .unwrap();
 
         sign_in(&conn, "clerk", "secret123").unwrap().unwrap();
+        change_own_password(&conn, "secret123", "clerkpass1").unwrap();
         let denied = reset_password(&conn, clerk.id, "another1").unwrap_err();
         assert!(denied.to_string().contains("administrator"), "{denied}");
+    }
+
+    #[test]
+    fn created_staff_user_must_change_password_and_cannot_write_until_changed() {
+        let conn = conn();
+        create_first_admin(&conn, "admin", "secret123").unwrap();
+        let clerk = create_user(
+            &conn,
+            &NewUser {
+                username: "clerk".into(),
+                password: "temp pass1".into(),
+                is_admin: false,
+                permissions: Permissions::ALL,
+            },
+        )
+        .unwrap();
+        assert!(clerk.must_change_password);
+
+        let signed = sign_in(&conn, "clerk", "temp pass1").unwrap().unwrap();
+        assert!(signed.must_change_password);
+
+        let blocked = crate::create_supplier(
+            &conn,
+            vassl_tools_core::NewSupplier {
+                name: "Blocked".into(),
+                contact_person: None,
+                email: None,
+                phone: None,
+                address: None,
+                notes: None,
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                blocked.downcast_ref::<crate::AccessError>(),
+                Some(crate::AccessError::PasswordChangeRequired)
+            ),
+            "{blocked:#}"
+        );
+
+        let updated = change_own_password(&conn, "temp pass1", "finalpass1").unwrap();
+        assert!(!updated.must_change_password);
+        crate::create_supplier(
+            &conn,
+            vassl_tools_core::NewSupplier {
+                name: "Allowed".into(),
+                contact_person: None,
+                email: None,
+                phone: None,
+                address: None,
+                notes: None,
+            },
+        )
+        .unwrap();
     }
 
     #[test]

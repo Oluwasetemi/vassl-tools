@@ -36,10 +36,12 @@ pub(crate) struct Workspace {
     pub price_entries: Collection<PriceEntry>,
     pub quotations: Collection<Quotation>,
     pub projects: Collection<Project>,
-    /// Line items of the selected quotation.
+    /// Line items of the selected quotation, and which quotation they belong to.
     pub quotation_items: Collection<QuotationItem>,
-    /// Stock movements of the selected product.
+    pub quotation_items_for: Option<i64>,
+    /// Stock movements of the selected product, and which product they belong to.
     pub stock_history: Collection<StockEntry>,
+    pub stock_history_for: Option<i64>,
     pub latest_audit: Option<AuditEntry>,
     /// The audit trail, newest first; loaded for administrators only.
     pub audit: Collection<AuditEntry>,
@@ -122,12 +124,19 @@ impl Workspace {
             .count()
     }
 
-    /// The selling price in force for `product_id`: the entry with the latest effective date.
+    /// The selling price in force for `product_id`: the latest effective date not in the future.
     pub fn current_price(&self, product_id: i64) -> Option<&PriceEntry> {
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        self.current_price_as_of(product_id, &today)
+    }
+
+    pub fn current_price_as_of(&self, product_id: i64, today: &str) -> Option<&PriceEntry> {
         self.price_entries
             .items
             .iter()
-            .filter(|entry| entry.product_id == product_id)
+            .filter(|entry| {
+                entry.product_id == product_id && entry.effective_date.as_str() <= today
+            })
             .max_by(|left, right| {
                 left.effective_date
                     .cmp(&right.effective_date)
@@ -354,8 +363,13 @@ impl RootView {
     pub(crate) fn load_quotation_items(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(quotation_id) = self.selection.quotation else {
             self.data.quotation_items = Collection::default();
+            self.data.quotation_items_for = None;
             return;
         };
+        if self.data.quotation_items_for != Some(quotation_id) {
+            self.data.quotation_items = Collection::default();
+            self.data.quotation_items_for = Some(quotation_id);
+        }
         self.data.quotation_items.start_loading();
         self.run_db(
             window,
@@ -364,6 +378,7 @@ impl RootView {
             move |this, result, _, _| {
                 // Ignore an answer for a quotation that is no longer selected.
                 if this.selection.quotation == Some(quotation_id) {
+                    this.data.quotation_items_for = Some(quotation_id);
                     this.data.quotation_items.finish(result);
                 }
             },
@@ -373,8 +388,13 @@ impl RootView {
     pub(crate) fn load_stock_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(product_id) = self.selection.product else {
             self.data.stock_history = Collection::default();
+            self.data.stock_history_for = None;
             return;
         };
+        if self.data.stock_history_for != Some(product_id) {
+            self.data.stock_history = Collection::default();
+            self.data.stock_history_for = Some(product_id);
+        }
         self.data.stock_history.start_loading();
         self.run_db(
             window,
@@ -382,6 +402,7 @@ impl RootView {
             move |conn| list_stock_entries_for_product(conn, product_id),
             move |this, result, _, _| {
                 if this.selection.product == Some(product_id) {
+                    this.data.stock_history_for = Some(product_id);
                     this.data.stock_history.finish(result);
                 }
             },
@@ -397,6 +418,7 @@ impl RootView {
         if self.selection.quotation != Some(id) {
             self.selection.quotation = Some(id);
             self.data.quotation_items = Collection::default();
+            self.data.quotation_items_for = Some(id);
             self.load_quotation_items(window, cx);
         }
         self.pending_delete = None;
@@ -406,6 +428,7 @@ impl RootView {
         if self.selection.product != Some(id) {
             self.selection.product = Some(id);
             self.data.stock_history = Collection::default();
+            self.data.stock_history_for = Some(id);
             self.load_stock_history(window, cx);
         }
         self.pending_delete = None;
@@ -483,9 +506,25 @@ mod tests {
             entry(2, "2026-01-01", 10.0),
         ]);
         assert_eq!(
-            data.current_price(7).map(|e| e.selling_price_usd),
+            data.current_price_as_of(7, "2026-04-01")
+                .map(|e| e.selling_price_usd),
             Some(20.0)
         );
-        assert!(data.current_price(8).is_none());
+        assert_eq!(
+            data.current_price_as_of(7, "2026-02-01")
+                .map(|e| e.selling_price_usd),
+            Some(10.0)
+        );
+        assert!(data.current_price_as_of(8, "2026-04-01").is_none());
+
+        // Future-dated entries must not win over today's active price.
+        data.price_entries.replace(vec![
+            entry(1, "2020-01-01", 10.0),
+            entry(2, "2099-01-01", 99.0),
+        ]);
+        assert_eq!(
+            data.current_price(7).map(|e| e.selling_price_usd),
+            Some(10.0)
+        );
     }
 }

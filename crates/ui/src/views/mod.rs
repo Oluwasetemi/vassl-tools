@@ -121,7 +121,7 @@ pub(crate) fn main_content(
                 })
                 .child(section_body(v, section, cx)),
         )
-        .child(status_bar(section, v.data))
+        .child(status_bar(section, v.user, v.data))
 }
 
 fn page_header(
@@ -245,16 +245,20 @@ fn panel(
         .into_any_element()
 }
 
-fn status_bar(section: Section, data: &Workspace) -> impl IntoElement {
-    let audit = data.latest_audit.as_ref().map_or_else(
-        || "Last change: none yet".to_owned(),
-        |audit| {
-            format!(
-                "Last change: {} {} #{} by {}",
-                audit.action, audit.table_name, audit.record_id, audit.changed_by
-            )
-        },
-    );
+fn status_bar(section: Section, user: &AuthUser, data: &Workspace) -> impl IntoElement {
+    let audit = if user.can(Permission::Admin) {
+        data.latest_audit.as_ref().map_or_else(
+            || "Last change: none yet".to_owned(),
+            |audit| {
+                format!(
+                    "Last change: {} {} #{} by {}",
+                    audit.action, audit.table_name, audit.record_id, audit.changed_by
+                )
+            },
+        )
+    } else {
+        String::new()
+    };
     StatusBar::new()
         .left(
             h_flex()

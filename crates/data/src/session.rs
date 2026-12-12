@@ -14,6 +14,8 @@ use vassl_tools_core::{AuthUser, Permission};
 pub enum AccessError {
     #[error("You need to sign in first.")]
     SignedOut,
+    #[error("You must change your temporary password before continuing.")]
+    PasswordChangeRequired,
     #[error("Your account does not have {}.", .0.describe())]
     Denied(Permission),
 }
@@ -61,14 +63,24 @@ pub fn current_user(conn: &Connection) -> Result<Option<AuthUser>> {
     }
 }
 
-/// Fails unless a user is signed in and holds every permission in `needed`.
-pub fn require(conn: &Connection, needed: &[Permission]) -> Result<AuthUser> {
+/// Loads the signed-in, active user (even while `must_change_password` is still set).
+pub(crate) fn require_authenticated(conn: &Connection) -> Result<AuthUser> {
     let user = current_user(conn)?.ok_or(AccessError::SignedOut)?;
-    if let Some(missing) = needed.iter().find(|permission| !user.can(**permission)) {
-        return Err(AccessError::Denied(*missing).into());
-    }
     if user.status != vassl_tools_core::AccountStatus::Active {
         return Err(AccessError::SignedOut.into());
+    }
+    Ok(user)
+}
+
+/// Fails unless an active user is signed in, has changed any temporary password, and holds
+/// every permission in `needed`.
+pub fn require(conn: &Connection, needed: &[Permission]) -> Result<AuthUser> {
+    let user = require_authenticated(conn)?;
+    if user.must_change_password {
+        return Err(AccessError::PasswordChangeRequired.into());
+    }
+    if let Some(missing) = needed.iter().find(|permission| !user.can(**permission)) {
+        return Err(AccessError::Denied(*missing).into());
     }
     Ok(user)
 }

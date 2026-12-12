@@ -19,12 +19,13 @@ pub const FEED_ENV: &str = "VASSL_UPDATE_FEED";
 
 /// Where update checks look, or `None` when this build should not update itself.
 pub fn feed_url() -> Option<String> {
-    if let Some(feed) = std::env::var_os(FEED_ENV) {
-        return Some(feed.to_string_lossy().into_owned());
-    }
-    if cfg!(debug_assertions) || platform_asset().is_none() {
+    if cfg!(debug_assertions) {
+        if let Some(feed) = std::env::var_os(FEED_ENV).filter(|value| !value.is_empty()) {
+            return Some(feed.to_string_lossy().into_owned());
+        }
         return None;
     }
+    platform_asset()?;
     Some(format!(
         "https://api.github.com/repos/{REPOSITORY}/releases?per_page=30"
     ))
@@ -34,5 +35,7 @@ fn agent(current: &semver::Version) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .user_agent(&format!("VASSL-Tools-Updater/{current}"))
         .timeout_connect(std::time::Duration::from_secs(15))
+        .timeout_read(std::time::Duration::from_secs(30))
+        .timeout_write(std::time::Duration::from_secs(30))
         .build()
 }

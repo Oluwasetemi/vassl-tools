@@ -250,7 +250,7 @@ fn record_table(
             TableHeader::new().child(
                 TableRow::new()
                     .bg(theme.surface)
-                    .child(head(first))
+                    .child(head(first).col_span(2))
                     .child(head(second))
                     .child(head(third))
                     .child(head("")),
@@ -273,19 +273,36 @@ fn record_table(
             TableRow::new()
                 .bg(background)
                 .child(
-                    TableCell::new().bg(background).child(
-                        v_flex()
-                            .gap_1()
-                            .child(div().text_color(theme.bright_white).child(row.title))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(theme.muted_strong)
-                                    .child(row.subtitle),
-                            ),
-                    ),
+                    TableCell::new()
+                        .col_span(2)
+                        .bg(background)
+                        .overflow_hidden()
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_color(theme.bright_white)
+                                        .truncate()
+                                        .child(row.title),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(theme.muted_strong)
+                                        .truncate()
+                                        .child(row.subtitle),
+                                ),
+                        ),
                 )
-                .child(TableCell::new().bg(background).child(row.value))
+                .child(
+                    TableCell::new()
+                        .bg(background)
+                        .overflow_hidden()
+                        .child(div().w_full().min_w_0().truncate().child(row.value)),
+                )
                 .child(TableCell::new().bg(background).child(row.status))
                 .child(TableCell::new().bg(background).child(if row.selected {
                     button.primary()

@@ -261,7 +261,7 @@ impl SettingsPage {
                     heading: "Import",
                     rows: vec![row(
                         "Import spreadsheet",
-                        "Add or update products and prices from an Excel or CSV price list.",
+                        "Add or update products and prices from an Excel or ODS spreadsheet (.xlsx, .xls, .ods).",
                         Control::Import,
                     )],
                 },

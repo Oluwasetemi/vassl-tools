@@ -21,9 +21,11 @@ pub(crate) struct RestoreConfirm {
     pub source: Option<PathBuf>,
 }
 
-/// Whether `user` may import spreadsheets: it creates products and prices.
+/// Whether `user` may import spreadsheets: it updates products and writes effective prices.
 pub(crate) fn can_import(user: &vassl_tools_core::AuthUser) -> bool {
-    user.can(Permission::Inventory) && user.can(Permission::Pricebook)
+    user.can(Permission::Inventory)
+        && user.can(Permission::Pricebook)
+        && user.can(Permission::PriceEdit)
 }
 
 impl RootView {
@@ -78,17 +80,26 @@ impl RootView {
             cx,
             move |conn| {
                 let summary = import_rows(conn, &rows)?;
-                Ok((summary, load_inventory(conn)?))
+                Ok((summary, load_inventory(conn)))
             },
             |this, result, window, cx| {
                 this.importing = false;
                 match result {
-                    Ok((summary, inventory)) => {
+                    Ok((summary, Ok(inventory))) => {
                         this.apply_inventory(Ok(inventory), window, cx);
                         this.reload_section(crate::app::Section::Pricebook, window, cx);
                         this.reload_section(crate::app::Section::Suppliers, window, cx);
                         this.refresh_latest_audit(window, cx);
                         notify_import(&summary, window, cx);
+                    }
+                    Ok((summary, Err(refresh_err))) => {
+                        notify_import(&summary, window, cx);
+                        Self::notify_error(
+                            window,
+                            "Spreadsheet imported, but inventory could not refresh",
+                            &refresh_err,
+                            cx,
+                        );
                     }
                     Err(err) => Self::notify_error(window, "Import failed", &err, cx),
                 }

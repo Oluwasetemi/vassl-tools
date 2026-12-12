@@ -30,7 +30,7 @@ mod columns {
     pub const UNIT: &[&str] = &["Unit", "UOM"];
 }
 
-/// Used when a row leaves these blank.
+/// Used when creating new products that leave these blank.
 pub const DEFAULT_MARKUP: f64 = 30.0;
 pub const DEFAULT_UNIT: &str = "pcs";
 pub const DEFAULT_CURRENCY: &str = "USD";
@@ -41,6 +41,7 @@ pub enum Cell {
     Empty,
     Text(String),
     Number(f64),
+    Error(String),
 }
 
 impl Cell {
@@ -51,23 +52,61 @@ impl Cell {
                 Some(format!("{number:.0}"))
             }
             Self::Number(number) => Some(number.to_string()),
-            Self::Empty => None,
+            Self::Empty | Self::Error(_) => None,
         }
     }
 
-    fn number(&self) -> Option<f64> {
+    fn percent(&self) -> Result<Option<f64>, String> {
         match self {
-            Self::Number(number) => Some(*number),
-            Self::Text(text) => text
-                .trim()
-                .trim_end_matches('%')
-                .replace([',', '$'], "")
-                .trim()
-                .parse()
-                .ok(),
-            Self::Empty => None,
+            Self::Empty => Ok(None),
+            Self::Error(msg) => Err(format!("spreadsheet error ({msg})")),
+            Self::Number(number) if number.is_finite() => Ok(Some(as_percent(*number))),
+            Self::Number(_) => Err("non-finite percentage".into()),
+            Self::Text(text) => {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    return Ok(None);
+                }
+                let explicit_percent = trimmed.ends_with('%');
+                let cleaned = trimmed.trim_end_matches('%').replace([',', '$'], "");
+                let parsed: f64 = cleaned
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("invalid percentage \"{trimmed}\""))?;
+                if !parsed.is_finite() {
+                    return Err(format!("invalid percentage \"{trimmed}\""));
+                }
+                Ok(Some(if explicit_percent {
+                    parsed
+                } else {
+                    as_percent(parsed)
+                }))
+            }
         }
-        .filter(|number: &f64| number.is_finite())
+    }
+
+    fn money(&self) -> Result<Option<f64>, String> {
+        match self {
+            Self::Empty => Ok(None),
+            Self::Error(msg) => Err(format!("spreadsheet error ({msg})")),
+            Self::Number(number) if number.is_finite() => Ok(Some(*number)),
+            Self::Number(_) => Err("non-finite cost".into()),
+            Self::Text(text) => {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    return Ok(None);
+                }
+                let cleaned = trimmed.replace([',', '$'], "");
+                let parsed: f64 = cleaned
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("invalid cost \"{trimmed}\""))?;
+                if !parsed.is_finite() {
+                    return Err(format!("invalid cost \"{trimmed}\""));
+                }
+                Ok(Some(parsed))
+            }
+        }
     }
 }
 
@@ -82,7 +121,8 @@ impl From<&Data> for Cell {
             Data::DateTime(_) | Data::DateTimeIso(_) | Data::DurationIso(_) => {
                 Self::Text(data.to_string())
             }
-            Data::Error(_) | Data::Empty => Self::Empty,
+            Data::Error(err) => Self::Error(format!("{err}")),
+            Data::Empty => Self::Empty,
         }
     }
 }
@@ -149,38 +189,82 @@ pub fn read_sheet(sheet: &str, grid: &[Vec<Cell>]) -> Vec<ImportRow> {
         col(columns::SUPPLIER),
         col(columns::UNIT),
     );
+    let sheet_category = Some(sheet.trim().to_owned()).filter(|name| !name.is_empty());
 
     body.iter()
         .enumerate()
         .filter_map(|(index, row)| {
             let cell = |col: Option<usize>| col.and_then(|col| row.get(col));
             let text = |col: Option<usize>| cell(col).and_then(Cell::text);
-            let number = |col: Option<usize>| cell(col).and_then(Cell::number);
             let name = text(Some(name_col))?;
+            let mut errors = Vec::new();
+
+            let duty_percent = match cell(duty)
+                .map(Cell::percent)
+                .transpose()
+                .map(Option::flatten)
+            {
+                Ok(Some(value)) if value < 0.0 => {
+                    errors.push(format!("negative duty ({value}%)"));
+                    None
+                }
+                Ok(value) => value,
+                Err(msg) => {
+                    errors.push(msg);
+                    None
+                }
+            };
+            let markup_percent = match cell(markup)
+                .map(Cell::percent)
+                .transpose()
+                .map(Option::flatten)
+            {
+                Ok(Some(value)) if value <= 0.0 => {
+                    errors.push(format!("markup must be above 0% (got {value}%)"));
+                    DEFAULT_MARKUP
+                }
+                Ok(Some(value)) => value,
+                Ok(None) => DEFAULT_MARKUP,
+                Err(msg) => {
+                    errors.push(msg);
+                    DEFAULT_MARKUP
+                }
+            };
+            let cost = match cell(cost).map(Cell::money).transpose().map(Option::flatten) {
+                Ok(Some(value)) if value < 0.0 => {
+                    errors.push(format!("negative cost ({value})"));
+                    None
+                }
+                Ok(value) => value,
+                Err(msg) => {
+                    errors.push(msg);
+                    None
+                }
+            };
+
             Some(ImportRow {
                 // Spreadsheet rows count from 1, and the header is row 1.
                 source: format!("{sheet}!{}", index + 2),
                 sku: text(sku),
                 name,
-                category: text(category).or_else(|| Some(sheet.trim().to_owned())),
+                category: text(category),
+                sheet_category: sheet_category.clone(),
                 model_number: text(model),
                 part_number: text(part),
-                duty_percent: number(duty).map_or(0.0, as_percent),
-                markup_percent: number(markup)
-                    .map(as_percent)
-                    .filter(|markup| *markup > 0.0)
-                    .unwrap_or(DEFAULT_MARKUP),
-                cost: number(cost).filter(|cost| *cost >= 0.0),
+                duty_percent,
+                markup_percent,
+                cost,
                 currency: text(currency).unwrap_or_else(|| DEFAULT_CURRENCY.to_owned()),
                 supplier: text(supplier),
-                unit: text(unit).unwrap_or_else(|| DEFAULT_UNIT.to_owned()),
+                unit: text(unit),
+                errors,
             })
         })
         .collect()
 }
 
-/// Spreadsheets hold percentages either as `42.5` or, formatted as percent, as `0.425`.
-/// Values below 1 are read as the latter.
+/// Spreadsheets hold numeric percentages either as `42.5` or, formatted as percent, as `0.425`.
+/// Unsuffixed numeric values strictly between 0 and 1 are interpreted as fractional percentages.
 fn as_percent(value: f64) -> f64 {
     if value > 0.0 && value < 1.0 {
         value * 100.0
@@ -239,11 +323,13 @@ mod tests {
         assert_eq!(camera.name, "4MP Dome Camera");
         assert_eq!(camera.supplier.as_deref(), Some("Hikvision"));
         assert_eq!(camera.part_number.as_deref(), Some("12345"));
-        assert_eq!(camera.category.as_deref(), Some("Cameras"));
+        assert_eq!(camera.category, None);
+        assert_eq!(camera.sheet_category.as_deref(), Some("Cameras"));
         assert_eq!(camera.cost, Some(52.5));
-        assert!((camera.duty_percent - 20.0).abs() < 1e-9);
+        assert!((camera.duty_percent.unwrap() - 20.0).abs() < 1e-9);
         assert_eq!(camera.markup_percent, DEFAULT_MARKUP);
-        assert_eq!(camera.unit, DEFAULT_UNIT);
+        assert_eq!(camera.unit, None);
+        assert!(camera.errors.is_empty());
     }
 
     #[test]
@@ -251,9 +337,25 @@ mod tests {
         let cable = &read_sheet("Cameras", &grid())[1];
         assert_eq!(cable.source, "Cameras!4");
         assert_eq!(cable.cost, Some(1200.0));
-        assert_eq!(cable.duty_percent, 10.0);
+        assert_eq!(cable.duty_percent, Some(10.0));
         assert_eq!(cable.markup_percent, 25.0);
         assert_eq!(cable.supplier, None);
+        assert!(cable.errors.is_empty());
+    }
+
+    #[test]
+    fn preserves_explicit_percent_and_reports_malformed_numbers() {
+        let grid = vec![
+            vec![text("Description"), text("Duty"), text("Cost")],
+            vec![text("Small duty"), text("0.5%"), text("N/A")],
+            vec![text("Blank duty"), Cell::Empty, Cell::Number(10.0)],
+        ];
+        let rows = read_sheet("Sheet1", &grid);
+        assert_eq!(rows[0].duty_percent, Some(0.5));
+        assert_eq!(rows[0].cost, None);
+        assert_eq!(rows[0].errors.len(), 1);
+        assert_eq!(rows[1].duty_percent, None);
+        assert!(rows[1].errors.is_empty());
     }
 
     #[test]

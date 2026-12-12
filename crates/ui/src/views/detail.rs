@@ -125,10 +125,13 @@ fn product_detail(v: &ViewCtx<'_>, product: &Product, cx: &mut Context<RootView>
         .preferred_supplier_id
         .and_then(|id| v.data.supplier(id))
         .map(|supplier| supplier.name.clone());
-    let price = v
-        .data
-        .current_price(product.id)
-        .map(|entry| format!("{} {:.2}", entry.currency, entry.selling_price_usd));
+    let price = if v.user.can(Permission::Pricebook) {
+        v.data
+            .current_price(product.id)
+            .map(|entry| format!("{} {:.2}", entry.currency, entry.selling_price_usd))
+    } else {
+        Some("Restricted".to_owned())
+    };
     let id = product.id;
     v_flex()
         .gap_3()
@@ -515,14 +518,18 @@ fn project_detail(v: &ViewCtx<'_>, project: &Project, cx: &mut Context<RootView>
 fn supplier_detail(v: &ViewCtx<'_>, supplier: &Supplier, cx: &mut Context<RootView>) -> AnyElement {
     let theme = v.theme;
     let id = supplier.id;
-    let products = v
-        .data
-        .products
-        .items
-        .iter()
-        .filter(|product| product.preferred_supplier_id == Some(id))
-        .map(|product| product.name.clone())
-        .collect::<Vec<_>>();
+    let can_inventory = v.user.can(Permission::Inventory);
+    let products = if can_inventory {
+        v.data
+            .products
+            .items
+            .iter()
+            .filter(|product| product.preferred_supplier_id == Some(id))
+            .map(|product| product.name.clone())
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
     v_flex()
         .gap_3()
         .child(heading(
@@ -565,16 +572,18 @@ fn supplier_detail(v: &ViewCtx<'_>, supplier: &Supplier, cx: &mut Context<RootVi
                 cx,
             ))
         })
-        .child(section_title(theme, "Preferred supplier for"))
-        .child(
-            div()
-                .text_size(px(12.))
-                .text_color(theme.muted_strong)
-                .child(if products.is_empty() {
-                    "No products yet.".to_owned()
-                } else {
-                    products.join(", ")
-                }),
-        )
+        .when(can_inventory, |this| {
+            this.child(section_title(theme, "Preferred supplier for"))
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(theme.muted_strong)
+                        .child(if products.is_empty() {
+                            "No products yet.".to_owned()
+                        } else {
+                            products.join(", ")
+                        }),
+                )
+        })
         .into_any_element()
 }

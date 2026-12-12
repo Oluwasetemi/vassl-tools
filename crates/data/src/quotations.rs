@@ -1,11 +1,12 @@
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use rusqlite::{params, Connection};
 use vassl_tools_core::{
     NewQuotation, NewQuotationItem, Permission, Quotation, QuotationItem, QuotationStatus,
 };
 
 use crate::{
-    audit::log_audit, session, stock_entries::record_project_movement, unique_violation, write,
+    audit::log_audit, get_setting, session, set_setting, stock_entries::record_project_movement,
+    unique_violation, write,
 };
 
 const QUOTATION_COLUMNS: &str = "id, project_id, reference_number, status, notes, \
@@ -66,6 +67,7 @@ pub fn create_quotation(conn: &Connection, quote: NewQuotation) -> Result<Quotat
             quote.reference_number
         )))?;
         let id = conn.last_insert_rowid();
+        record_quotation_sequence(conn, &quote.reference_number)?;
         let created = get_quotation(conn, id)?;
         log_audit(
             conn,
@@ -157,13 +159,45 @@ pub fn next_quotation_reference(conn: &Connection) -> Result<String> {
         "SELECT reference_number FROM quotations \
          WHERE substr(reference_number, 1, length(?1)) = ?1",
     )?;
-    let highest = stmt
+    let highest_in_table = stmt
         .query_map([&prefix], |row| row.get::<_, String>(0))?
         .filter_map(|reference| reference.ok())
         .filter_map(|reference| reference_sequence(&prefix, &reference))
         .max()
         .unwrap_or(0);
-    Ok(format!("{prefix}{:04}", highest + 1))
+    let seq_key = sequence_setting_key(&prefix);
+    let persisted = get_setting(conn, &seq_key)?
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(0);
+    let next = highest_in_table
+        .max(persisted)
+        .checked_add(1)
+        .context("Quotation sequence number overflowed")?;
+    Ok(format!("{prefix}{next:04}"))
+}
+
+fn sequence_setting_key(prefix_with_dash: &str) -> String {
+    format!("quotations.seq.{prefix_with_dash}")
+}
+
+fn record_quotation_sequence(conn: &Connection, reference_number: &str) -> Result<()> {
+    let Some((head, tail)) = reference_number.rsplit_once('-') else {
+        return Ok(());
+    };
+    if tail.is_empty() || !tail.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Ok(());
+    }
+    let Ok(seq) = tail.parse::<u32>() else {
+        return Ok(());
+    };
+    let key = sequence_setting_key(&format!("{head}-"));
+    let previous = get_setting(conn, &key)?
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(0);
+    if seq > previous {
+        set_setting(conn, &key, &seq.to_string())?;
+    }
+    Ok(())
 }
 
 fn reference_sequence(prefix: &str, reference: &str) -> Option<u32> {
@@ -345,7 +379,7 @@ pub fn update_quotation_item(
 
 pub fn delete_quotation_item(conn: &Connection, id: i64) -> Result<()> {
     write(conn, |conn| {
-        session::require(conn, &[Permission::Quotations])?;
+        session::require(conn, &[Permission::Quotations, Permission::Delete])?;
         let old = get_quotation_item(conn, id)?;
         let quotation = get_quotation(conn, old.quotation_id)?;
         conn.execute("DELETE FROM quotation_items WHERE id = ?1", [id])?;
@@ -457,6 +491,65 @@ mod tests {
         let next = next_quotation_reference(&conn).unwrap();
         assert!(next.ends_with("-0004"), "{next}");
         create_quotation(&conn, quote(&conn, next)).unwrap();
+    }
+
+    #[test]
+    fn deleting_highest_quotation_does_not_reuse_reference() {
+        let conn = signed_in();
+        let first_ref = next_quotation_reference(&conn).unwrap();
+        let first = create_quotation(&conn, quote(&conn, first_ref)).unwrap();
+        let second_ref = next_quotation_reference(&conn).unwrap();
+        let second = create_quotation(&conn, quote(&conn, second_ref.clone())).unwrap();
+        assert_ne!(first.id, second.id);
+
+        delete_quotation(&conn, second.id).unwrap();
+        let next = next_quotation_reference(&conn).unwrap();
+        assert!(next.ends_with("-0003"), "{next}");
+        assert_ne!(next, second_ref);
+    }
+
+    #[test]
+    fn next_quotation_reference_checks_u32_overflow() {
+        let conn = signed_in();
+        let year = chrono::Utc::now().format("%Y");
+        create_quotation(&conn, quote(&conn, format!("VASSL-{year}-{}", u32::MAX))).unwrap();
+        let err = next_quotation_reference(&conn).unwrap_err();
+        assert!(err.to_string().contains("overflowed"), "{err:#}");
+    }
+
+    #[test]
+    fn delete_quotation_item_requires_delete_permission() {
+        let conn = signed_in();
+        let q = create_quotation(&conn, quote(&conn, "R-1".into())).unwrap();
+        let item = add_quotation_item(&conn, line(q.id, None, 1.0)).unwrap();
+
+        crate::create_user(
+            &conn,
+            &crate::NewUser {
+                username: "clerk".into(),
+                password: "password1".into(),
+                is_admin: false,
+                permissions: vassl_tools_core::Permissions {
+                    quotations: true,
+                    delete: false,
+                    ..Default::default()
+                },
+            },
+        )
+        .unwrap();
+        crate::sign_in(&conn, "clerk", "password1")
+            .unwrap()
+            .unwrap();
+        crate::change_own_password(&conn, "password1", "clerkpass1").unwrap();
+
+        let err = delete_quotation_item(&conn, item.id).unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<crate::AccessError>(),
+                Some(crate::AccessError::Denied(Permission::Delete))
+            ),
+            "{err:#}"
+        );
     }
 
     #[test]

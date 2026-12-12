@@ -8,16 +8,23 @@ pub struct ImportRow {
     /// The SKU column, when the sheet has one.
     pub sku: Option<String>,
     pub name: String,
+    /// Explicit category column value, if present.
     pub category: Option<String>,
+    /// Sheet name fallback, applied only when creating a product without an explicit category.
+    pub sheet_category: Option<String>,
     pub model_number: Option<String>,
     pub part_number: Option<String>,
-    pub duty_percent: f64,
+    /// Explicit duty percentage, or `None` when absent/blank (preserved on update).
+    pub duty_percent: Option<f64>,
     pub markup_percent: f64,
     /// Unit cost; a price entry is added only when there is one.
     pub cost: Option<f64>,
     pub currency: String,
     pub supplier: Option<String>,
-    pub unit: String,
+    /// Explicit unit, or `None` when absent/blank (preserved on update).
+    pub unit: Option<String>,
+    /// Parse errors detected while reading this row's cells.
+    pub errors: Vec<String>,
 }
 
 /// What an import did.
