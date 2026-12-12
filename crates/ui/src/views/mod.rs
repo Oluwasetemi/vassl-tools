@@ -120,7 +120,14 @@ pub(crate) fn main_content(
                 .gap_4()
                 .p(px(24.))
                 .overflow_y_scrollbar()
-                .child(page_header(theme, section, v.user, v.save, cx))
+                .child(page_header(
+                    theme,
+                    section,
+                    v.user,
+                    v.save,
+                    v.overlay_open,
+                    cx,
+                ))
                 .when(!metrics.is_empty(), |this| {
                     this.child(
                         div()
@@ -143,6 +150,7 @@ fn page_header(
     section: Section,
     user: &AuthUser,
     save: SaveState,
+    overlay_open: bool,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let saving = save.is_saving() && section == Section::Settings;
@@ -170,6 +178,7 @@ fn page_header(
             this.child(
                 Button::new("primary-action")
                     .info()
+                    .tab_stop(!overlay_open)
                     .icon(if section == Section::Settings {
                         IconName::Check
                     } else {
@@ -471,6 +480,7 @@ type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static>;
 /// The red "are you sure" box under a Delete button.
 pub(crate) fn confirm_delete(
     theme: &Theme,
+    overlay_open: bool,
     message: &'static str,
     on_confirm: Handler,
     cx: &mut Context<RootView>,
@@ -488,12 +498,14 @@ pub(crate) fn confirm_delete(
                 .child(
                     Button::new("confirm-delete")
                         .danger()
+                        .tab_stop(!overlay_open)
                         .label("Delete")
                         .on_click(on_confirm),
                 )
                 .child(
                     Button::new("cancel-delete")
                         .secondary()
+                        .tab_stop(!overlay_open)
                         .label("Keep it")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.pending_delete = None;
@@ -513,6 +525,7 @@ pub(crate) fn delete_button(
         Button::new(SharedString::from(format!("delete-{target:?}")))
             .danger()
             .ghost()
+            .tab_stop(!v.overlay_open)
             .label("Delete")
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.pending_delete = Some(target);

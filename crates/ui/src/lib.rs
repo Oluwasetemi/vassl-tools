@@ -110,6 +110,20 @@ enum OpenForm {
     Supplier,
 }
 
+/// Open forms from bottom to top of the overlay stack. Shared by `top_form` and `render` so
+/// keyboard targeting and paint order always agree.
+const FORM_STACK: [OpenForm; 9] = [
+    OpenForm::Supplier,
+    OpenForm::Product,
+    OpenForm::Stock,
+    OpenForm::Price,
+    OpenForm::Quotation,
+    OpenForm::Project,
+    OpenForm::User,
+    OpenForm::LineItem,
+    OpenForm::Restore,
+];
+
 impl RootView {
     pub fn new(startup: Startup, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (db, db_path, startup_error, legacy_import) = match startup {
@@ -425,40 +439,52 @@ impl RootView {
         }
     }
 
-    /// Whether a form or the search palette covers the workspace.
-    fn overlay_open(&self) -> bool {
-        self.search.open
-            || [
-                &self.supplier_form.state,
-                &self.product_form.state,
-                &self.stock_form.state,
-                &self.price_form.state,
-                &self.quotation_form.state,
-                &self.line_item_form.state,
-                &self.project_form.state,
-                &self.user_form.state,
-                &self.restore.state,
-            ]
-            .iter()
-            .any(|form| form.open)
+    fn form_state(&self, form: OpenForm) -> &forms::FormState {
+        match form {
+            OpenForm::Restore => &self.restore.state,
+            OpenForm::LineItem => &self.line_item_form.state,
+            OpenForm::User => &self.user_form.state,
+            OpenForm::Project => &self.project_form.state,
+            OpenForm::Quotation => &self.quotation_form.state,
+            OpenForm::Price => &self.price_form.state,
+            OpenForm::Stock => &self.stock_form.state,
+            OpenForm::Product => &self.product_form.state,
+            OpenForm::Supplier => &self.supplier_form.state,
+        }
     }
 
-    /// The form drawn on top, if any. Forms are listed from the top of the stack down: the
+    fn render_form(
+        &self,
+        form: OpenForm,
+        theme: &Theme,
+        save: SaveState,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        match form {
+            OpenForm::Restore => self.render_restore_confirm(theme, save, cx),
+            OpenForm::LineItem => self.line_item_form.render(theme, save, cx),
+            OpenForm::User => self.user_form.render(theme, save, cx),
+            OpenForm::Project => self.project_form.render(theme, save, cx),
+            OpenForm::Quotation => self.quotation_form.render(theme, save, cx),
+            OpenForm::Price => self.price_form.render(theme, save, cx),
+            OpenForm::Stock => self.stock_form.render(theme, save, cx),
+            OpenForm::Product => self.product_form.render(theme, save, cx),
+            OpenForm::Supplier => self.supplier_form.render(theme, save, cx),
+        }
+    }
+
+    /// Whether a form or the search palette covers the workspace.
+    fn overlay_open(&self) -> bool {
+        self.search.open || self.top_form().is_some()
+    }
+
+    /// The form drawn on top, if any. Forms sit in [`FORM_STACK`] order from bottom to top: the
     /// restore confirmation and the line-item form can open over other screens' forms.
     fn top_form(&self) -> Option<OpenForm> {
-        [
-            (OpenForm::Restore, &self.restore.state),
-            (OpenForm::LineItem, &self.line_item_form.state),
-            (OpenForm::User, &self.user_form.state),
-            (OpenForm::Project, &self.project_form.state),
-            (OpenForm::Quotation, &self.quotation_form.state),
-            (OpenForm::Price, &self.price_form.state),
-            (OpenForm::Stock, &self.stock_form.state),
-            (OpenForm::Product, &self.product_form.state),
-            (OpenForm::Supplier, &self.supplier_form.state),
-        ]
-        .into_iter()
-        .find_map(|(form, state)| state.open.then_some(form))
+        FORM_STACK
+            .into_iter()
+            .rev()
+            .find(|&form| self.form_state(form).open)
     }
 
     /// Moves the keyboard into a form when it opens, and back to the workspace when it closes,
@@ -687,32 +713,10 @@ impl Render for RootView {
 
         self.sync_form_focus(window);
         let mut overlays = Vec::new();
-        if self.supplier_form.state.open {
-            overlays.push(self.supplier_form.render(theme, save, cx));
-        }
-        if self.product_form.state.open {
-            overlays.push(self.product_form.render(theme, save, cx));
-        }
-        if self.stock_form.state.open {
-            overlays.push(self.stock_form.render(theme, save, cx));
-        }
-        if self.price_form.state.open {
-            overlays.push(self.price_form.render(theme, save, cx));
-        }
-        if self.quotation_form.state.open {
-            overlays.push(self.quotation_form.render(theme, save, cx));
-        }
-        if self.line_item_form.state.open {
-            overlays.push(self.line_item_form.render(theme, save, cx));
-        }
-        if self.project_form.state.open {
-            overlays.push(self.project_form.render(theme, save, cx));
-        }
-        if self.user_form.state.open {
-            overlays.push(self.user_form.render(theme, save, cx));
-        }
-        if self.restore.state.open {
-            overlays.push(self.render_restore_confirm(theme, save, cx));
+        for form in FORM_STACK {
+            if self.form_state(form).open {
+                overlays.push(self.render_form(form, theme, save, cx));
+            }
         }
         if self.search.open {
             overlays.push(self.render_search(theme, &user, cx));

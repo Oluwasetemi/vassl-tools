@@ -71,7 +71,7 @@ pub(crate) fn render(
         .bg(theme.sidebar_bg)
         .border_r_1()
         .border_color(theme.border)
-        .child(header(theme, collapsed, cx))
+        .child(header(theme, collapsed, v.overlay_open, cx))
         .child(quick_actions(v, collapsed, &root, window))
         .child(body)
         .child(footer(v, collapsed, &root, cx))
@@ -80,10 +80,16 @@ pub(crate) fn render(
 
 // ---- header -------------------------------------------------------------------------------
 
-fn header(theme: &Theme, collapsed: bool, cx: &mut Context<RootView>) -> impl IntoElement {
+fn header(
+    theme: &Theme,
+    collapsed: bool,
+    overlay_open: bool,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
     let toggle = Button::new("sidebar-toggle")
         .ghost()
         .small()
+        .tab_stop(!overlay_open)
         .icon(if collapsed {
             IconName::PanelLeftOpen
         } else {
@@ -182,7 +188,7 @@ fn quick_actions(
         .filter(|section| *section != Section::Settings)
         .filter_map(|section| primary_action(section, v.user).map(|label| (section, label)))
         .collect();
-    let new_button = new_menu(theme, collapsed, creatable, root.clone());
+    let new_button = new_menu(theme, collapsed, v.overlay_open, creatable, root.clone());
 
     let search_root = root.clone();
     let open_search = move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut gpui::App| {
@@ -199,6 +205,7 @@ fn quick_actions(
             .child(
                 Button::new("sidebar-search")
                     .ghost()
+                    .tab_stop(!v.overlay_open)
                     .icon(IconName::Search)
                     .tooltip_with_action("Search", &OpenSearch, None)
                     .on_click(open_search),
@@ -240,10 +247,12 @@ fn quick_actions(
 fn new_menu(
     theme: &Theme,
     collapsed: bool,
+    overlay_open: bool,
     creatable: Vec<(Section, &'static str)>,
     root: WeakEntity<RootView>,
 ) -> impl IntoElement {
     let button = Button::new("sidebar-new")
+        .tab_stop(!overlay_open)
         .icon(IconName::Plus)
         .tooltip_with_action("New record", &NewRecord, None);
     let button = if collapsed {
@@ -633,9 +642,9 @@ fn footer(
         .border_color(theme.border)
         .map(|this| {
             if collapsed {
-                this.children(update_dot(theme, v.updates, cx))
+                this.children(update_dot(theme, v.updates, v.overlay_open, cx))
             } else {
-                this.children(update_card(theme, v.updates, cx))
+                this.children(update_card(theme, v.updates, v.overlay_open, cx))
             }
         })
         .child(account_menu(v, collapsed, root.clone()))
@@ -647,6 +656,7 @@ fn footer(
 fn update_card(
     theme: &Theme,
     status: &UpdateStatus,
+    overlay_open: bool,
     cx: &mut Context<RootView>,
 ) -> Option<impl IntoElement> {
     let (title, detail) = match status {
@@ -703,6 +713,7 @@ fn update_card(
                 Button::new("sidebar-update")
                     .info()
                     .xsmall()
+                    .tab_stop(!overlay_open)
                     .w_full()
                     .label(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -717,6 +728,7 @@ fn update_card(
 fn update_dot(
     theme: &Theme,
     status: &UpdateStatus,
+    overlay_open: bool,
     cx: &mut Context<RootView>,
 ) -> Option<impl IntoElement> {
     let tooltip = match status {
@@ -733,6 +745,7 @@ fn update_dot(
             Button::new("sidebar-update-dot")
                 .ghost()
                 .small()
+                .tab_stop(!overlay_open)
                 .icon(
                     Icon::new(IconName::ArrowDown)
                         .size(px(14.))
@@ -770,7 +783,10 @@ fn account_menu(v: &ViewCtx<'_>, collapsed: bool, root: WeakEntity<RootView>) ->
         .text_color(theme.accent)
         .child(nav::initials(&name));
 
-    let trigger = Button::new("account-menu").ghost().w_full();
+    let trigger = Button::new("account-menu")
+        .ghost()
+        .tab_stop(!v.overlay_open)
+        .w_full();
     let trigger = if collapsed {
         trigger.h(px(40.)).child(avatar).tooltip(name.clone())
     } else {
@@ -879,6 +895,7 @@ fn version_line(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> impl IntoElement
                 Button::new("sidebar-check-updates")
                     .ghost()
                     .xsmall()
+                    .tab_stop(!v.overlay_open)
                     .icon(IconName::RotateCw)
                     .loading(checking)
                     .tooltip_with_action("Check for updates", &CheckForUpdates, None)

@@ -187,6 +187,7 @@ fn header(v: &ViewCtx<'_>, page: SettingsPage, cx: &mut Context<RootView>) -> im
                 Button::new("settings-restore")
                     .ghost()
                     .small()
+                    .tab_stop(!v.overlay_open)
                     .icon(IconName::RotateCw)
                     .label("Restore defaults")
                     .disabled(!restorable || saving)
@@ -199,6 +200,7 @@ fn header(v: &ViewCtx<'_>, page: SettingsPage, cx: &mut Context<RootView>) -> im
                 Button::new("settings-save")
                     .primary()
                     .small()
+                    .tab_stop(!v.overlay_open)
                     .label(if dirty { "Save changes" } else { "Saved" })
                     .loading(saving)
                     .disabled(!dirty || saving)
@@ -212,6 +214,7 @@ fn header(v: &ViewCtx<'_>, page: SettingsPage, cx: &mut Context<RootView>) -> im
             Button::new("settings-close")
                 .ghost()
                 .small()
+                .tab_stop(!v.overlay_open)
                 .icon(IconName::Close)
                 .tooltip("Close settings")
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -391,6 +394,7 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
         Control::ChangePassword => Button::new("settings-change-password")
             .secondary()
             .small()
+            .tab_stop(!v.overlay_open)
             .label("Change password")
             .on_click(cx.listener(|this, _, window, cx| this.open_password_change(window, cx)))
             .into_any_element(),
@@ -398,6 +402,7 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
             .danger()
             .ghost()
             .small()
+            .tab_stop(!v.overlay_open)
             .label("Sign out")
             .on_click(cx.listener(|this, _, window, cx| this.sign_out(window, cx)))
             .into_any_element(),
@@ -418,6 +423,7 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
         Control::AddUser => Button::new("settings-add-user")
             .primary()
             .small()
+            .tab_stop(!v.overlay_open)
             .icon(IconName::Plus)
             .label("New user")
             .on_click(cx.listener(|this, _, window, cx| this.open_user_form(window, cx)))
@@ -434,6 +440,7 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
         Control::Logs => Button::new("settings-show-logs")
             .outline()
             .small()
+            .tab_stop(!v.overlay_open)
             .icon(IconName::FolderOpen)
             .label("Show logs")
             .on_click(cx.listener(|this, _, _, cx| {
@@ -453,6 +460,7 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
         Control::RevealDataFile => Button::new("settings-reveal-data")
             .outline()
             .small()
+            .tab_stop(!v.overlay_open)
             .icon(IconName::FolderOpen)
             .label("Show in Finder")
             .disabled(v.db_path.is_none())
@@ -461,18 +469,21 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
         Control::BackUp => Button::new("settings-back-up")
             .outline()
             .small()
+            .tab_stop(!v.overlay_open)
             .label("Back up…")
             .on_click(cx.listener(|this, _, window, cx| this.back_up_database(window, cx)))
             .into_any_element(),
         Control::Restore => Button::new("settings-restore")
             .danger()
             .small()
+            .tab_stop(!v.overlay_open)
             .label("Restore…")
             .on_click(cx.listener(|this, _, window, cx| this.choose_restore(window, cx)))
             .into_any_element(),
         Control::Import => Button::new("settings-import")
             .outline()
             .small()
+            .tab_stop(!v.overlay_open)
             .label("Import…")
             .loading(v.importing)
             .on_click(cx.listener(|this, _, window, cx| this.import_spreadsheet(window, cx)))
@@ -495,11 +506,15 @@ fn update_control(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement {
                 Button::new("settings-update-busy")
                     .ghost()
                     .small()
+                    .tab_stop(!v.overlay_open)
                     .loading(true),
             )
         })
         .when_some(v.updates.action(), |row, (label, action)| {
-            let button = Button::new("settings-update").small().label(label);
+            let button = Button::new("settings-update")
+                .small()
+                .tab_stop(!v.overlay_open)
+                .label(label);
             let button = if action == UpdateAction::Check {
                 button.outline()
             } else {

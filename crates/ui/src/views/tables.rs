@@ -30,6 +30,7 @@ pub(super) fn toolbar(
                         Button::new("import-spreadsheet")
                             .ghost()
                             .small()
+                            .tab_stop(!v.overlay_open)
                             .icon(IconName::FileText)
                             .label("Import spreadsheet")
                             .loading(v.importing)
@@ -43,6 +44,7 @@ pub(super) fn toolbar(
                         Button::new("receive-stock")
                             .secondary()
                             .small()
+                            .tab_stop(!v.overlay_open)
                             .label("Receive stock")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_stock_form(StockDirection::Receive, window, cx);
@@ -53,6 +55,7 @@ pub(super) fn toolbar(
                         Button::new("withdraw-stock")
                             .ghost()
                             .small()
+                            .tab_stop(!v.overlay_open)
                             .label("Withdraw")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_stock_form(StockDirection::Withdraw, window, cx);
@@ -74,6 +77,7 @@ pub(super) fn toolbar(
                     Button::new("sort-suppliers")
                         .ghost()
                         .small()
+                        .tab_stop(!v.overlay_open)
                         .label(if v.supplier_sort_ascending {
                             "A to Z"
                         } else {
@@ -98,6 +102,7 @@ pub(super) fn toolbar(
                     Button::new("refresh-audit")
                         .ghost()
                         .small()
+                        .tab_stop(!v.overlay_open)
                         .icon(IconName::RotateCw)
                         .label("Refresh")
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -124,6 +129,7 @@ pub(super) fn section_table(
         .child(
             Button::new("retry-load")
                 .secondary()
+                .tab_stop(!v.overlay_open)
                 .label("Try again")
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.reload_section(section, window, cx);
@@ -210,6 +216,7 @@ fn empty_table(v: &ViewCtx<'_>, section: Section, cx: &mut Context<RootView>) ->
         .child(
             Button::new("empty-create")
                 .primary()
+                .tab_stop(!v.overlay_open)
                 .label(match section {
                     Section::Inventory => "New product",
                     Section::Pricebook => "New price",

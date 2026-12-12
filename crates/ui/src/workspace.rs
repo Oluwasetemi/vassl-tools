@@ -97,7 +97,6 @@ impl Workspace {
         product.stock_level(self.on_hand(product.id))
     }
 
-    /// Products at or below their restock threshold, lowest cover first.
     /// How many products need restocking, without sorting them (the sidebar badge).
     pub fn restock_count(&self) -> usize {
         self.products
@@ -107,6 +106,7 @@ impl Workspace {
             .count()
     }
 
+    /// Products at or below their restock threshold, lowest cover first.
     pub fn restock_alerts(&self) -> Vec<&Product> {
         let mut alerts = self
             .products

@@ -100,12 +100,14 @@ fn pair(left: impl IntoElement, right: impl IntoElement) -> impl IntoElement {
 
 fn edit_button(
     id: &'static str,
+    overlay_open: bool,
     on_click: impl Fn(&mut RootView, &mut gpui::Window, &mut Context<RootView>) + 'static,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     Button::new(id)
         .primary()
         .small()
+        .tab_stop(!overlay_open)
         .label("Edit")
         .on_click(cx.listener(move |this, _, window, cx| {
             on_click(this, window, cx);
@@ -200,6 +202,7 @@ fn product_detail(v: &ViewCtx<'_>, product: &Product, cx: &mut Context<RootView>
                     Button::new("product-receive")
                         .secondary()
                         .small()
+                        .tab_stop(!v.overlay_open)
                         .label("Receive")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_stock_form(StockDirection::Receive, window, cx);
@@ -210,6 +213,7 @@ fn product_detail(v: &ViewCtx<'_>, product: &Product, cx: &mut Context<RootView>
                     Button::new("product-withdraw")
                         .secondary()
                         .small()
+                        .tab_stop(!v.overlay_open)
                         .label("Withdraw")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_stock_form(StockDirection::Withdraw, window, cx);
@@ -219,6 +223,7 @@ fn product_detail(v: &ViewCtx<'_>, product: &Product, cx: &mut Context<RootView>
                 .child(div().flex_1())
                 .child(edit_button(
                     "product-edit",
+                    v.overlay_open,
                     move |this, window, cx| this.open_product_edit_form(id, window, cx),
                     cx,
                 ))
@@ -227,6 +232,7 @@ fn product_detail(v: &ViewCtx<'_>, product: &Product, cx: &mut Context<RootView>
         .when(v.pending_delete == Some(DeleteTarget::Product), |this| {
             this.child(confirm_delete(
                 theme,
+                v.overlay_open,
                 "Delete this product with its price and stock history? Quotation lines keep \
                  their text.",
                 Box::new(cx.listener(|this, _, window, cx| {
@@ -347,6 +353,7 @@ fn price_detail(v: &ViewCtx<'_>, entry: &PriceEntry, cx: &mut Context<RootView>)
                 .when(v.user.can(Permission::PriceEdit), |this| {
                     this.child(edit_button(
                         "price-edit",
+                        v.overlay_open,
                         move |this, window, cx| this.open_price_edit_form(id, window, cx),
                         cx,
                     ))
@@ -356,6 +363,7 @@ fn price_detail(v: &ViewCtx<'_>, entry: &PriceEntry, cx: &mut Context<RootView>)
         .when(v.pending_delete == Some(DeleteTarget::PriceEntry), |this| {
             this.child(confirm_delete(
                 theme,
+                v.overlay_open,
                 "Delete this price?",
                 Box::new(cx.listener(|this, _, window, cx| {
                     this.delete_selected_price_entry(window, cx);
@@ -449,6 +457,7 @@ fn project_detail(v: &ViewCtx<'_>, project: &Project, cx: &mut Context<RootView>
                     Button::new("project-new-quotation")
                         .secondary()
                         .small()
+                        .tab_stop(!v.overlay_open)
                         .icon(IconName::Plus)
                         .label("Quotation")
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -459,6 +468,7 @@ fn project_detail(v: &ViewCtx<'_>, project: &Project, cx: &mut Context<RootView>
                 .child(div().flex_1())
                 .child(edit_button(
                     "project-edit",
+                    v.overlay_open,
                     move |this, window, cx| this.open_project_edit_form(id, window, cx),
                     cx,
                 ))
@@ -467,6 +477,7 @@ fn project_detail(v: &ViewCtx<'_>, project: &Project, cx: &mut Context<RootView>
         .when(v.pending_delete == Some(DeleteTarget::Project), |this| {
             this.child(confirm_delete(
                 theme,
+                v.overlay_open,
                 "Delete this project and all of its quotations? Stock already used stays used.",
                 Box::new(cx.listener(|this, _, window, cx| {
                     this.delete_selected_project(window, cx);
@@ -553,6 +564,7 @@ fn supplier_detail(v: &ViewCtx<'_>, supplier: &Supplier, cx: &mut Context<RootVi
                 .child(div().flex_1())
                 .child(edit_button(
                     "supplier-edit",
+                    v.overlay_open,
                     move |this, window, cx| this.open_supplier_edit_form(id, window, cx),
                     cx,
                 ))
@@ -561,6 +573,7 @@ fn supplier_detail(v: &ViewCtx<'_>, supplier: &Supplier, cx: &mut Context<RootVi
         .when(v.pending_delete == Some(DeleteTarget::Supplier), |this| {
             this.child(confirm_delete(
                 theme,
+                v.overlay_open,
                 "Delete this supplier? Products that use it keep working without one.",
                 Box::new(cx.listener(|this, _, window, cx| {
                     this.delete_selected_supplier(window, cx);
