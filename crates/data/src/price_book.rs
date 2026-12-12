@@ -21,24 +21,6 @@ pub fn list_price_entries(conn: &Connection) -> Result<Vec<PriceEntry>> {
     }
 }
 
-/// The entry in force for each product: the latest effective date, then the latest entry.
-/// A lookup list: any signed-in user may read it (see the crate's read policy).
-pub fn latest_price_entries(conn: &Connection) -> Result<Vec<PriceEntry>> {
-    session::require(conn, &[])?;
-    let mut stmt = conn.prepare(
-        "SELECT id, product_id, quantity, cost_price_usd, duty_cost_usd, markup_percent, \
-         selling_price_usd, effective_date, notes, currency FROM ( \
-           SELECT *, ROW_NUMBER() OVER ( \
-             PARTITION BY product_id ORDER BY effective_date DESC, id DESC) AS rank \
-           FROM price_book_entries) \
-         WHERE rank = 1 ORDER BY effective_date DESC, id DESC",
-    )?;
-    let rows = stmt
-        .query_map([], price_entry_from_row)?
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(rows)
-}
-
 /// A lookup list: any signed-in user may read it (see the crate's read policy).
 pub fn list_price_entries_for_product(
     conn: &Connection,
@@ -182,29 +164,4 @@ fn price_entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PriceEntry>
         notes: row.get(8)?,
         currency: row.get(9)?,
     })
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::{product, signed_in_conn};
-
-    #[test]
-    fn latest_price_is_by_effective_date_not_insertion_order() {
-        let conn = signed_in_conn();
-        let id = product(&conn, "CAM-1").id;
-        let entry = |date: &str, cost| NewPriceEntry {
-            product_id: id,
-            quantity: 1.0,
-            cost_price_usd: cost,
-            markup_percent: 30.0,
-            effective_date: date.into(),
-            notes: None,
-            currency: "USD".into(),
-        };
-        create_price_entry(&conn, entry("2026-03-01", 20.0)).unwrap();
-        create_price_entry(&conn, entry("2026-01-01", 10.0)).unwrap();
-        let latest = latest_price_entries(&conn).unwrap();
-        assert_eq!(latest.len(), 1);
-        assert_eq!(latest[0].effective_date, "2026-03-01");
-    }
 }

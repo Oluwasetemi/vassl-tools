@@ -90,6 +90,8 @@ pub struct RootView {
     /// Rows shown per table, raised by each table's "Show more" button.
     table_limits: std::collections::HashMap<Section, usize>,
     _subscriptions: Vec<Subscription>,
+    /// Redraws once a minute so "5m ago" style times in the sidebar stay current.
+    _clock: Option<gpui::Task<()>>,
 }
 
 /// A form that can be open over the workspace.
@@ -173,6 +175,7 @@ impl RootView {
             overlay_trap: cx.focus_handle(),
             table_limits: std::collections::HashMap::new(),
             _subscriptions: subscriptions,
+            _clock: None,
         };
 
         view.run_db(
@@ -198,6 +201,15 @@ impl RootView {
             },
         ));
         view.schedule_update_check(window, cx);
+        view._clock = Some(cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(60))
+                .await;
+            // Ends with the view.
+            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                break;
+            }
+        }));
         view
     }
 }
