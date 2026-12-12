@@ -1,0 +1,157 @@
+use anyhow::Result;
+use rusqlite::Connection;
+
+const MIGRATIONS: &[&str] = &[
+    r#"CREATE TABLE IF NOT EXISTS schema_migrations (
+        version INTEGER PRIMARY KEY,
+        applied_at TEXT NOT NULL
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS suppliers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        contact_person TEXT,
+        email TEXT,
+        phone TEXT,
+        address TEXT,
+        notes TEXT,
+        created_at TEXT NOT NULL
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS projects (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        client_name TEXT NOT NULL,
+        client_address TEXT,
+        client_attn TEXT,
+        client_tel TEXT,
+        description TEXT,
+        status TEXT NOT NULL DEFAULT 'active',
+        created_at TEXT NOT NULL,
+        date_started TEXT,
+        date_completed TEXT,
+        technicians TEXT,
+        client_contact TEXT,
+        vassl_contact TEXT,
+        signedoff_date TEXT
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS products (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sku TEXT UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        category TEXT,
+        unit TEXT NOT NULL,
+        min_stock_level REAL NOT NULL DEFAULT 0,
+        description TEXT,
+        notes TEXT,
+        preferred_supplier_id INTEGER REFERENCES suppliers(id),
+        created_at TEXT NOT NULL,
+        model_number TEXT,
+        part_number TEXT,
+        duty_percent REAL NOT NULL DEFAULT 0,
+        end_of_life INTEGER NOT NULL DEFAULT 0,
+        replacement TEXT
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS stock_entries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER NOT NULL REFERENCES products(id),
+        quantity REAL NOT NULL,
+        unit_cost_usd REAL NOT NULL,
+        supplier TEXT,
+        acquired_at TEXT NOT NULL,
+        acquisition_type TEXT NOT NULL,
+        project_id INTEGER REFERENCES projects(id),
+        invoice_ref TEXT,
+        notes TEXT
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS quotations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        project_id INTEGER NOT NULL REFERENCES projects(id),
+        reference_number TEXT UNIQUE NOT NULL,
+        status TEXT NOT NULL DEFAULT 'draft',
+        notes TEXT,
+        quotation_date TEXT,
+        exchange_rate_jmd REAL NOT NULL DEFAULT 156,
+        discount_percent REAL NOT NULL DEFAULT 0,
+        gct_percent REAL NOT NULL DEFAULT 15,
+        validity_days INTEGER NOT NULL DEFAULT 30,
+        created_by TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS quotation_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        quotation_id INTEGER NOT NULL REFERENCES quotations(id) ON DELETE CASCADE,
+        product_id INTEGER REFERENCES products(id),
+        description TEXT NOT NULL,
+        quantity REAL NOT NULL,
+        unit TEXT,
+        unit_price_usd REAL NOT NULL,
+        discount_percent REAL NOT NULL DEFAULT 0,
+        total_usd REAL NOT NULL
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS price_book_entries (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        product_id INTEGER NOT NULL REFERENCES products(id),
+        quantity REAL NOT NULL DEFAULT 1,
+        cost_price_usd REAL NOT NULL,
+        duty_cost_usd REAL NOT NULL DEFAULT 0,
+        markup_percent REAL NOT NULL DEFAULT 30,
+        selling_price_usd REAL NOT NULL,
+        effective_date TEXT NOT NULL,
+        notes TEXT,
+        currency TEXT NOT NULL DEFAULT 'USD'
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT UNIQUE NOT NULL,
+        password_hash TEXT NOT NULL,
+        is_admin INTEGER NOT NULL DEFAULT 0,
+        can_inventory INTEGER NOT NULL DEFAULT 0,
+        can_pricebook INTEGER NOT NULL DEFAULT 0,
+        can_quotations INTEGER NOT NULL DEFAULT 0,
+        allow_delete INTEGER NOT NULL DEFAULT 0,
+        allow_price_edit INTEGER NOT NULL DEFAULT 0,
+        must_change_password INTEGER NOT NULL DEFAULT 0,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+    )"#,
+    r#"CREATE TABLE IF NOT EXISTS audit_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        table_name TEXT NOT NULL,
+        record_id INTEGER NOT NULL,
+        action TEXT NOT NULL,
+        changed_by TEXT NOT NULL,
+        changed_at TEXT NOT NULL,
+        old_value TEXT,
+        new_value TEXT
+    )"#,
+    "CREATE INDEX IF NOT EXISTS idx_products_search ON products(sku, name, category)",
+    "CREATE INDEX IF NOT EXISTS idx_stock_entries_product ON stock_entries(product_id, acquired_at)",
+    "CREATE INDEX IF NOT EXISTS idx_quotations_project ON quotations(project_id, updated_at)",
+    "CREATE INDEX IF NOT EXISTS idx_price_book_product ON price_book_entries(product_id, effective_date)",
+    "CREATE INDEX IF NOT EXISTS idx_audit_log_changed_at ON audit_log(changed_at)",
+];
+
+pub fn migrate(conn: &Connection) -> Result<()> {
+    conn.execute_batch(MIGRATIONS[0])?;
+    for (index, migration) in MIGRATIONS.iter().enumerate().skip(1) {
+        let version = index as i64;
+        let already_applied: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+            [version],
+            |row| row.get(0),
+        )?;
+
+        if !already_applied {
+            conn.execute_batch(migration)?;
+            conn.execute(
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (?1, ?2)",
+                (version, chrono::Utc::now().to_rfc3339()),
+            )?;
+        }
+    }
+    Ok(())
+}
