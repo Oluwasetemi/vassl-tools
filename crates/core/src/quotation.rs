@@ -17,6 +17,29 @@ pub struct Quotation {
     pub updated_at: String,
 }
 
+impl Quotation {
+    /// The date to show for this quotation: its quotation date, or, when none
+    /// was set, the day it was created.
+    pub fn display_date(&self) -> Option<&str> {
+        self.quotation_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|date| !date.is_empty())
+            .or_else(|| created_day(&self.created_at))
+    }
+}
+
+/// The `YYYY-MM-DD` part of a stored timestamp, if it starts with one.
+fn created_day(stamp: &str) -> Option<&str> {
+    let day = stamp.trim().get(..10)?;
+    let bytes = day.as_bytes();
+    let is_day = bytes.iter().enumerate().all(|(i, b)| match i {
+        4 | 7 => *b == b'-',
+        _ => b.is_ascii_digit(),
+    });
+    is_day.then_some(day)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewQuotation {
     pub project_id: i64,
@@ -244,6 +267,33 @@ mod tests {
             created_at: String::new(),
             updated_at: String::new(),
         }
+    }
+
+    #[test]
+    fn display_date_prefers_the_quotation_date() {
+        let mut q = quotation(0.0, 15.0, 157.5);
+        q.quotation_date = Some("2026-12-01".into());
+        q.created_at = "2026-11-30T09:00:00Z".into();
+        assert_eq!(q.display_date(), Some("2026-12-01"));
+    }
+
+    #[test]
+    fn display_date_falls_back_to_the_creation_day() {
+        let mut q = quotation(0.0, 15.0, 157.5);
+        q.created_at = "2026-12-11T15:30:03Z".into();
+        assert_eq!(q.display_date(), Some("2026-12-11"));
+        q.quotation_date = Some("  ".into());
+        assert_eq!(q.display_date(), Some("2026-12-11"));
+        q.created_at = "2026-12-11 15:30:03".into();
+        assert_eq!(q.display_date(), Some("2026-12-11"));
+    }
+
+    #[test]
+    fn display_date_is_none_without_any_date() {
+        let mut q = quotation(0.0, 15.0, 157.5);
+        assert_eq!(q.display_date(), None);
+        q.created_at = "yesterday".into();
+        assert_eq!(q.display_date(), None);
     }
 
     fn item(total_usd: f64) -> QuotationItem {

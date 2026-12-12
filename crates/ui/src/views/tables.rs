@@ -410,9 +410,9 @@ fn quotation_table(v: &ViewCtx<'_>) -> RecordTable {
                 title: quotation.reference_number.clone().into(),
                 subtitle: project.into(),
                 value: quotation
-                    .quotation_date
-                    .clone()
-                    .unwrap_or_else(|| "No date".into())
+                    .display_date()
+                    .unwrap_or("No date")
+                    .to_owned()
                     .into(),
                 status: quotation_status_tag(quotation.status).into_any_element(),
             }
