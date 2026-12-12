@@ -6,13 +6,13 @@ use std::collections::HashMap;
 use anyhow::Result;
 use gpui::{Context, Window};
 use vassl_tools_core::{
-    AuditEntry, PriceEntry, Product, Project, Quotation, QuotationItem, StockEntry, StockLevel,
-    Supplier,
+    AuditEntry, AuthUser, Permission, PriceEntry, Product, Project, Quotation, QuotationItem,
+    StockEntry, StockLevel, Supplier,
 };
 use vassl_tools_data::{
     latest_audit, list_audit, list_price_entries, list_products, list_projects,
     list_quotation_items, list_quotations, list_stock_entries_for_product, list_suppliers,
-    load_app_settings, stock_on_hand, AUDIT_PAGE,
+    list_users, load_app_settings, stock_on_hand, AUDIT_PAGE,
 };
 
 use crate::{
@@ -43,6 +43,8 @@ pub(crate) struct Workspace {
     pub latest_audit: Option<AuditEntry>,
     /// The audit trail, newest first; loaded for administrators only.
     pub audit: Collection<AuditEntry>,
+    /// Every account; loaded for administrators only.
+    pub users: Collection<AuthUser>,
 }
 
 impl Workspace {
@@ -328,6 +330,25 @@ impl RootView {
             },
         );
         self.refresh_latest_audit(window, cx);
+        self.reload_users(window, cx);
+    }
+
+    /// Reads every account, for the Users page. Others are never shown it, so nothing is read.
+    pub(crate) fn reload_users(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .session
+            .as_ref()
+            .is_some_and(|user| user.can(Permission::Admin))
+        {
+            return;
+        }
+        self.data.users.start_loading();
+        self.run_db(
+            window,
+            cx,
+            |conn| list_users(conn),
+            |this, result, _, _| this.data.users.finish(result),
+        );
     }
 
     pub(crate) fn load_quotation_items(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -9,6 +9,7 @@ mod quotation;
 mod settings;
 mod stock;
 mod supplier;
+mod user;
 
 pub(crate) use line_item::LineItemForm;
 pub(crate) use price::PriceForm;
@@ -18,6 +19,7 @@ pub(crate) use quotation::QuotationForm;
 pub(crate) use settings::{role as user_role, SettingsForm};
 pub(crate) use stock::{StockDirection, StockForm};
 pub(crate) use supplier::SupplierForm;
+pub(crate) use user::{grants_summary, UserForm};
 
 use gpui::{
     div, prelude::*, px, relative, AnyElement, App, ClickEvent, Context, Entity, FontWeight,

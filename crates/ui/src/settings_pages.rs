@@ -1,6 +1,8 @@
 //! What the Settings screen shows: its pages, grouped in the navigation, and the rows on each.
 //! Kept free of GPUI so the search and layout rules can be tested directly.
 
+use vassl_tools_core::{AuthUser, Permission};
+
 /// A page of Settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SettingsPage {
@@ -10,6 +12,7 @@ pub(crate) enum SettingsPage {
     Quotations,
     Shortcuts,
     About,
+    Users,
 }
 
 /// A heading in the navigation and the pages under it.
@@ -19,7 +22,7 @@ pub(crate) struct NavGroup {
     pub pages: &'static [SettingsPage],
 }
 
-pub(crate) const NAV: [NavGroup; 3] = [
+pub(crate) const NAV: [NavGroup; 4] = [
     NavGroup {
         heading: None,
         pages: &[SettingsPage::General],
@@ -31,6 +34,10 @@ pub(crate) const NAV: [NavGroup; 3] = [
     NavGroup {
         heading: Some("App"),
         pages: &[SettingsPage::Shortcuts, SettingsPage::About],
+    },
+    NavGroup {
+        heading: Some("Admin"),
+        pages: &[SettingsPage::Users],
     },
 ];
 
@@ -52,6 +59,9 @@ pub(crate) enum Control {
     Shortcut(usize),
     Version,
     DataFile,
+    AddUser,
+    /// Expands to one row per account.
+    Users,
 }
 
 pub(crate) struct Row {
@@ -82,6 +92,7 @@ impl SettingsPage {
             Self::Quotations => "Quotations",
             Self::Shortcuts => "Keyboard shortcuts",
             Self::About => "About",
+            Self::Users => "Users",
         }
     }
 
@@ -195,7 +206,27 @@ impl SettingsPage {
                     ),
                 ],
             }],
+            Self::Users => vec![Section {
+                heading: "Team",
+                rows: vec![
+                    row(
+                        "Add a user",
+                        "Create a staff account with a temporary password and the access it needs.",
+                        Control::AddUser,
+                    ),
+                    row(
+                        "Accounts",
+                        "Everyone who can sign in, their access and whether they are active.",
+                        Control::Users,
+                    ),
+                ],
+            }],
         }
+    }
+
+    /// Whether `user` may open this page.
+    pub fn is_visible_to(self, user: &AuthUser) -> bool {
+        self != Self::Users || user.can(Permission::Admin)
     }
 
     /// The page's sections, keeping only rows that match `query` (all of them when the page's
@@ -219,14 +250,17 @@ impl SettingsPage {
 }
 
 /// The navigation as it should look for `query`: groups with the pages that still match.
-pub(crate) fn visible_nav(query: &str) -> Vec<(Option<&'static str>, Vec<SettingsPage>)> {
+pub(crate) fn visible_nav(
+    query: &str,
+    user: &AuthUser,
+) -> Vec<(Option<&'static str>, Vec<SettingsPage>)> {
     NAV.iter()
         .filter_map(|group| {
             let pages: Vec<_> = group
                 .pages
                 .iter()
                 .copied()
-                .filter(|page| !page.matching(query).is_empty())
+                .filter(|page| page.is_visible_to(user) && !page.matching(query).is_empty())
                 .collect();
             (!pages.is_empty()).then_some((group.heading, pages))
         })
@@ -236,6 +270,28 @@ pub(crate) fn visible_nav(query: &str) -> Vec<(Option<&'static str>, Vec<Setting
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vassl_tools_core::{AccountStatus, Permissions};
+
+    fn user(is_admin: bool) -> AuthUser {
+        AuthUser {
+            id: 1,
+            username: "someone".into(),
+            is_admin,
+            permissions: Permissions::ALL,
+            must_change_password: false,
+            status: AccountStatus::Active,
+        }
+    }
+
+    #[test]
+    fn users_page_is_for_administrators_only() {
+        assert!(visible_nav("", &user(true))
+            .iter()
+            .any(|(_, pages)| pages.contains(&SettingsPage::Users)));
+        assert!(!visible_nav("", &user(false))
+            .iter()
+            .any(|(_, pages)| pages.contains(&SettingsPage::Users)));
+    }
 
     #[test]
     fn every_page_is_in_the_navigation_once() {
@@ -246,6 +302,7 @@ mod tests {
             SettingsPage::Quotations,
             SettingsPage::Shortcuts,
             SettingsPage::About,
+            SettingsPage::Users,
         ] {
             assert_eq!(listed.iter().filter(|p| ***p == page).count(), 1);
         }
@@ -271,10 +328,10 @@ mod tests {
 
     #[test]
     fn navigation_hides_pages_and_groups_without_matches() {
-        let nav = visible_nav("markup");
+        let nav = visible_nav("markup", &user(true));
         assert_eq!(nav, vec![(Some("Defaults"), vec![SettingsPage::PriceBook])]);
-        assert_eq!(visible_nav("").len(), NAV.len());
-        assert!(visible_nav("zzz").is_empty());
+        assert_eq!(visible_nav("", &user(true)).len(), NAV.len());
+        assert!(visible_nav("zzz", &user(true)).is_empty());
     }
 
     #[test]

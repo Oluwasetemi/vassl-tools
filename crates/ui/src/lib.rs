@@ -34,7 +34,7 @@ use actions::{
 };
 use forms::{
     text_input, LineItemForm, PriceForm, ProductForm, ProjectForm, QuotationForm, SaveState,
-    SettingsForm, StockForm, SupplierForm,
+    SettingsForm, StockForm, SupplierForm, UserForm,
 };
 use search::GlobalSearch;
 use session_view::{auth_screen, validate, AuthForm, AuthMode, AuthRequest};
@@ -69,6 +69,7 @@ pub struct RootView {
     line_item_form: LineItemForm,
     project_form: ProjectForm,
     settings_form: SettingsForm,
+    user_form: UserForm,
     search: GlobalSearch,
     /// Holds focus in the workspace so window-level actions reach this view.
     focus_handle: FocusHandle,
@@ -117,6 +118,7 @@ impl RootView {
             line_item_form,
             project_form: ProjectForm::new(window, cx),
             settings_form: SettingsForm::new(window, cx),
+            user_form: UserForm::new(window, cx),
             search: GlobalSearch::new(window, cx),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
@@ -332,6 +334,7 @@ impl RootView {
             &mut self.quotation_form.state,
             &mut self.line_item_form.state,
             &mut self.project_form.state,
+            &mut self.user_form.state,
         ] {
             form.close();
         }
@@ -348,6 +351,7 @@ impl RootView {
                 &self.quotation_form.state,
                 &self.line_item_form.state,
                 &self.project_form.state,
+                &self.user_form.state,
             ]
             .iter()
             .any(|form| form.open)
@@ -498,6 +502,9 @@ impl Render for RootView {
         }
         if self.project_form.state.open {
             overlays.push(self.project_form.render(theme, save, cx));
+        }
+        if self.user_form.state.open {
+            overlays.push(self.user_form.render(theme, save, cx));
         }
         if self.search.open {
             overlays.push(self.render_search(theme, &user, cx));

@@ -52,7 +52,9 @@ pub fn user_count(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))?)
 }
 
+/// Every account, oldest first. Requires administrator rights.
 pub fn list_users(conn: &Connection) -> Result<Vec<AuthUser>> {
+    session::require(conn, &[Permission::Admin])?;
     let mut stmt = conn.prepare(&format!("SELECT {USER_COLUMNS} FROM users ORDER BY id"))?;
     let users = stmt
         .query_map([], user_from_row)?
@@ -222,6 +224,38 @@ pub fn set_user_status(conn: &Connection, id: i64, status: AccountStatus) -> Res
     })
 }
 
+/// What an administrator may change on another account in one go.
+#[derive(Debug, Clone)]
+pub struct UserUpdate {
+    pub permissions: Permissions,
+    pub status: AccountStatus,
+    /// A temporary password the user must change at next sign-in, if one is being set.
+    pub temporary_password: Option<String>,
+}
+
+/// Applies `update` to a non-admin account in one transaction: either all of it is saved or
+/// none. Requires administrator rights.
+pub fn update_user(conn: &Connection, id: i64, update: &UserUpdate) -> Result<AuthUser> {
+    write(conn, |conn| {
+        let current = get_user(conn, id)?;
+        if current.is_admin {
+            bail!("Administrator accounts cannot be changed here.");
+        }
+        if current.permissions != update.permissions {
+            update_user_permissions(conn, id, update.permissions)?;
+        }
+        if current.status != update.status {
+            set_user_status(conn, id, update.status)?;
+        }
+        if let Some(password) = &update.temporary_password {
+            reset_password(conn, id, password)?;
+        }
+        // Nothing changed still has to be allowed only for administrators.
+        session::require(conn, &[Permission::Admin])?;
+        get_user(conn, id)
+    })
+}
+
 /// Sets a temporary password that must be changed at next sign-in. Requires administrator rights.
 pub fn reset_password(conn: &Connection, id: i64, password: &str) -> Result<()> {
     validate_password(password)?;
@@ -365,6 +399,51 @@ mod tests {
         sign_in(&conn, "clerk", "secret123").unwrap().unwrap();
         let denied = reset_password(&conn, clerk.id, "another1").unwrap_err();
         assert!(denied.to_string().contains("administrator"), "{denied}");
+    }
+
+    #[test]
+    fn update_user_applies_every_change_or_none() {
+        let conn = conn();
+        let admin = create_first_admin(&conn, "admin", "secret123").unwrap();
+        let clerk = create_user(
+            &conn,
+            &NewUser {
+                username: "clerk".into(),
+                password: "secret123".into(),
+                is_admin: false,
+                permissions: Permissions::default(),
+            },
+        )
+        .unwrap();
+        let grants = Permissions {
+            quotations: true,
+            ..Permissions::default()
+        };
+
+        // A too-short password fails the whole update, so the grants are not saved either.
+        let rejected = UserUpdate {
+            permissions: grants,
+            status: AccountStatus::Active,
+            temporary_password: Some("short".into()),
+        };
+        assert!(update_user(&conn, clerk.id, &rejected).is_err());
+        assert_eq!(
+            get_user(&conn, clerk.id).unwrap().permissions,
+            Permissions::default()
+        );
+
+        let accepted = UserUpdate {
+            temporary_password: Some("temporary1".into()),
+            status: AccountStatus::Deactivated,
+            ..rejected
+        };
+        let updated = update_user(&conn, clerk.id, &accepted).unwrap();
+        assert_eq!(updated.permissions, grants);
+        assert_eq!(updated.status, AccountStatus::Deactivated);
+        assert!(updated.must_change_password);
+        assert_eq!(list_users(&conn).unwrap().len(), 2);
+
+        assert!(update_user(&conn, admin.id, &accepted).is_err());
     }
 
     #[test]
