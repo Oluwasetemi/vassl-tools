@@ -1,5 +1,6 @@
 pub mod audit;
 pub mod auth;
+pub mod import;
 pub mod price_entry;
 pub mod product;
 pub mod project;
@@ -9,6 +10,7 @@ pub mod supplier;
 
 pub use audit::{AuditEntry, FieldChange};
 pub use auth::{AccountStatus, AuthUser, Permission, Permissions};
+pub use import::{ImportRow, ImportSummary};
 pub use price_entry::{duty_cost, selling_price, NewPriceEntry, PriceEntry, PriceEntryError};
 pub use product::{
     derive_sku, AcquisitionType, NewProduct, NewStockEntry, Product, StockEntry, StockLevel,

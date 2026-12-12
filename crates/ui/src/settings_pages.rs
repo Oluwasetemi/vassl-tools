@@ -13,6 +13,7 @@ pub(crate) enum SettingsPage {
     Shortcuts,
     About,
     Users,
+    Data,
 }
 
 /// A heading in the navigation and the pages under it.
@@ -37,7 +38,7 @@ pub(crate) const NAV: [NavGroup; 4] = [
     },
     NavGroup {
         heading: Some("Admin"),
-        pages: &[SettingsPage::Users],
+        pages: &[SettingsPage::Users, SettingsPage::Data],
     },
 ];
 
@@ -62,6 +63,10 @@ pub(crate) enum Control {
     AddUser,
     /// Expands to one row per account.
     Users,
+    RevealDataFile,
+    BackUp,
+    Restore,
+    Import,
 }
 
 pub(crate) struct Row {
@@ -93,6 +98,7 @@ impl SettingsPage {
             Self::Shortcuts => "Keyboard shortcuts",
             Self::About => "About",
             Self::Users => "Users",
+            Self::Data => "Data",
         }
     }
 
@@ -221,12 +227,45 @@ impl SettingsPage {
                     ),
                 ],
             }],
+            Self::Data => vec![
+                Section {
+                    heading: "Storage",
+                    rows: vec![row(
+                        "Data file",
+                        "Everything is saved in this SQLite file on this computer.",
+                        Control::RevealDataFile,
+                    )],
+                },
+                Section {
+                    heading: "Backups",
+                    rows: vec![
+                        row(
+                            "Back up now",
+                            "Save a complete copy of the data, safe to take while the app is open.",
+                            Control::BackUp,
+                        ),
+                        row(
+                            "Restore from backup",
+                            "Replace all data with a backup. The current data is kept beside it.",
+                            Control::Restore,
+                        ),
+                    ],
+                },
+                Section {
+                    heading: "Import",
+                    rows: vec![row(
+                        "Import spreadsheet",
+                        "Add or update products and prices from an Excel or CSV price list.",
+                        Control::Import,
+                    )],
+                },
+            ],
         }
     }
 
     /// Whether `user` may open this page.
     pub fn is_visible_to(self, user: &AuthUser) -> bool {
-        self != Self::Users || user.can(Permission::Admin)
+        !matches!(self, Self::Users | Self::Data) || user.can(Permission::Admin)
     }
 
     /// The page's sections, keeping only rows that match `query` (all of them when the page's
@@ -284,13 +323,15 @@ mod tests {
     }
 
     #[test]
-    fn users_page_is_for_administrators_only() {
-        assert!(visible_nav("", &user(true))
-            .iter()
-            .any(|(_, pages)| pages.contains(&SettingsPage::Users)));
-        assert!(!visible_nav("", &user(false))
-            .iter()
-            .any(|(_, pages)| pages.contains(&SettingsPage::Users)));
+    fn admin_pages_are_for_administrators_only() {
+        for page in [SettingsPage::Users, SettingsPage::Data] {
+            assert!(visible_nav("", &user(true))
+                .iter()
+                .any(|(_, pages)| pages.contains(&page)));
+            assert!(!visible_nav("", &user(false))
+                .iter()
+                .any(|(_, pages)| pages.contains(&page)));
+        }
     }
 
     #[test]
@@ -303,6 +344,7 @@ mod tests {
             SettingsPage::Shortcuts,
             SettingsPage::About,
             SettingsPage::Users,
+            SettingsPage::Data,
         ] {
             assert_eq!(listed.iter().filter(|p| ***p == page).count(), 1);
         }
