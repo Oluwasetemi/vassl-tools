@@ -272,10 +272,27 @@ impl StockMove {
     }
 }
 
+/// Keeps stock in step with an edit: accepting takes the lines' stock for the project,
+/// reopening gives it back to the project it was taken for, and moving an accepted quotation to
+/// another project moves its stock with it.
 fn sync_stock_on_status_change(conn: &Connection, old: &Quotation, new: &Quotation) -> Result<()> {
+    // Stock already taken was booked to the old project, whatever the edit changed.
+    let as_booked = Quotation {
+        project_id: old.project_id,
+        ..new.clone()
+    };
     match (old.status.holds_stock(), new.status.holds_stock()) {
         (false, true) => move_items_stock(conn, new, StockMove::Take, "accepted"),
-        (true, false) => move_items_stock(conn, new, StockMove::Return, "reopened"),
+        (true, false) => move_items_stock(conn, &as_booked, StockMove::Return, "reopened"),
+        (true, true) if old.project_id != new.project_id => {
+            move_items_stock(
+                conn,
+                &as_booked,
+                StockMove::Return,
+                "moved to another project",
+            )?;
+            move_items_stock(conn, new, StockMove::Take, "moved from another project")
+        }
         _ => Ok(()),
     }
 }
@@ -424,6 +441,17 @@ pub fn delete_quotation_item(conn: &Connection, id: i64) -> Result<()> {
 }
 
 /// Needs the Quotations permission (see the crate's read policy).
+/// Every quotation line that links to `product_id`, for audit records when it is deleted.
+pub(crate) fn items_for_product(conn: &Connection, product_id: i64) -> Result<Vec<QuotationItem>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {ITEM_COLUMNS} FROM quotation_items WHERE product_id = ?1 ORDER BY id"
+    ))?;
+    let items = stmt
+        .query_map([product_id], quotation_item_from_row)?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(items)
+}
+
 pub fn list_quotation_items(conn: &Connection, quotation_id: i64) -> Result<Vec<QuotationItem>> {
     session::require(conn, &[Permission::Quotations])?;
     let mut stmt = conn.prepare(&format!(
@@ -738,6 +766,93 @@ mod tests {
 
         set_quotation_status(&conn, q.id, QuotationStatus::Sent).unwrap();
         assert_eq!(current_stock_for_product(&conn, camera).unwrap(), 10.0);
+    }
+
+    /// Net quantity of `product` booked against `project` by stock movements.
+    fn booked_to(conn: &Connection, product: i64, project: i64) -> f64 {
+        conn.query_row(
+            "SELECT COALESCE(SUM(quantity), 0) FROM stock_entries \
+             WHERE product_id = ?1 AND project_id = ?2",
+            [product, project],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn moving_or_reopening_an_accepted_quotation_settles_stock_with_the_right_project() {
+        let conn = signed_in();
+        let camera = product(&conn, "CAM-1").id;
+        restock(&conn, camera, 10.0);
+        let first = project(&conn, "First site").id;
+        let second = project(&conn, "Second site").id;
+        let mut new = quote(&conn, "R-1".into());
+        new.project_id = first;
+        let q = create_quotation(&conn, new.clone()).unwrap();
+        add_quotation_item(&conn, line(q.id, Some(camera), 3.0)).unwrap();
+        set_quotation_status(&conn, q.id, QuotationStatus::Accepted).unwrap();
+        assert_eq!(booked_to(&conn, camera, first), -3.0);
+
+        // Moved while accepted: the stock moves too, and on hand is unchanged.
+        let mut moved = new.clone();
+        moved.status = QuotationStatus::Accepted;
+        moved.project_id = second;
+        update_quotation(&conn, q.id, moved.clone()).unwrap();
+        assert_eq!(booked_to(&conn, camera, first), 0.0);
+        assert_eq!(booked_to(&conn, camera, second), -3.0);
+        assert_eq!(current_stock_for_product(&conn, camera).unwrap(), 7.0);
+
+        // Reopened and moved back in one edit: the second site, which was debited, is credited.
+        let mut reopened = moved;
+        reopened.status = QuotationStatus::Sent;
+        reopened.project_id = first;
+        update_quotation(&conn, q.id, reopened).unwrap();
+        assert_eq!(booked_to(&conn, camera, second), 0.0);
+        assert_eq!(booked_to(&conn, camera, first), 0.0);
+        assert_eq!(current_stock_for_product(&conn, camera).unwrap(), 10.0);
+    }
+
+    fn audited(conn: &Connection, table: &str, action: &str) -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE table_name = ?1 AND action = ?2",
+            [table, action],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn deletes_record_the_linked_rows_they_remove_or_unlink() {
+        let conn = signed_in();
+        let camera = product(&conn, "CAM-1").id;
+        restock(&conn, camera, 2.0);
+        crate::create_price_entry(
+            &conn,
+            vassl_tools_core::NewPriceEntry {
+                product_id: camera,
+                quantity: 1.0,
+                cost_price_usd: 10.0,
+                markup_percent: 25.0,
+                effective_date: "2026-12-01".into(),
+                notes: None,
+                currency: "USD".into(),
+            },
+        )
+        .unwrap();
+        let site = project(&conn, "Site");
+        let mut new = quote(&conn, "R-1".into());
+        new.project_id = site.id;
+        let q = create_quotation(&conn, new).unwrap();
+        add_quotation_item(&conn, line(q.id, Some(camera), 1.0)).unwrap();
+        add_quotation_item(&conn, line(q.id, None, 1.0)).unwrap();
+
+        crate::delete_product(&conn, camera).unwrap();
+        assert_eq!(audited(&conn, "price_book_entries", "delete"), 1);
+        assert_eq!(audited(&conn, "stock_entries", "delete"), 1);
+        assert_eq!(audited(&conn, "quotation_items", "update"), 1);
+
+        delete_project(&conn, site.id).unwrap();
+        assert_eq!(audited(&conn, "quotation_items", "delete"), 2);
     }
 
     #[test]

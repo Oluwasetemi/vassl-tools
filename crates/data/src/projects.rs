@@ -101,6 +101,17 @@ pub fn delete_project(conn: &Connection, id: i64) -> Result<()> {
         let old = get_project(conn, id)?;
         let quotations = crate::quotations::list_quotations_for_project(conn, id)?;
         for quotation in &quotations {
+            // Their lines go with them; record each so the audit log keeps what was quoted.
+            for item in crate::list_quotation_items(conn, quotation.id)? {
+                log_audit(
+                    conn,
+                    "quotation_items",
+                    item.id,
+                    "delete",
+                    Some(&item),
+                    None,
+                )?;
+            }
             log_audit(
                 conn,
                 "quotations",

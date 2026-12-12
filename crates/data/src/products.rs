@@ -107,7 +107,42 @@ pub fn delete_product(conn: &Connection, id: i64) -> Result<()> {
         session::require(conn, &[Permission::Inventory, Permission::Delete])?;
         let old = get_product(conn, id)?;
         // Matches the old app: a product's stock and price history go with it. Quotation lines
-        // keep their description and price but lose the link to the deleted product.
+        // keep their description and price but lose the link to the deleted product. Each of
+        // those rows is recorded in the audit log first, so the history can still be read.
+        for price in crate::list_price_entries_for_product(conn, id)? {
+            log_audit(
+                conn,
+                "price_book_entries",
+                price.id,
+                "delete",
+                Some(&price),
+                None,
+            )?;
+        }
+        for movement in crate::list_stock_entries_for_product(conn, id)? {
+            log_audit(
+                conn,
+                "stock_entries",
+                movement.id,
+                "delete",
+                Some(&movement),
+                None,
+            )?;
+        }
+        for item in crate::quotations::items_for_product(conn, id)? {
+            let unlinked = vassl_tools_core::QuotationItem {
+                product_id: None,
+                ..item.clone()
+            };
+            log_audit(
+                conn,
+                "quotation_items",
+                item.id,
+                "update",
+                Some(&item),
+                Some(&unlinked),
+            )?;
+        }
         conn.execute("DELETE FROM price_book_entries WHERE product_id = ?1", [id])?;
         conn.execute("DELETE FROM stock_entries WHERE product_id = ?1", [id])?;
         conn.execute(
