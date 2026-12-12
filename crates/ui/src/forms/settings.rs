@@ -57,24 +57,65 @@ impl SettingsForm {
     }
 
     fn fill(&self, settings: &AppSettings, window: &mut Window, cx: &mut App) {
-        let settings = settings.clone();
-        set(&self.currency, settings.pricebook_currency, window, cx);
-        set(&self.rate, settings.pricebook_usd_to_jmd_rate, window, cx);
-        set(&self.margin, settings.pricebook_default_margin, window, cx);
-        set(&self.quote_prefix, settings.quotations_prefix, window, cx);
-        set(&self.tax_rate, settings.quotations_tax_rate, window, cx);
-        set(
-            &self.notes_template,
-            settings.quotations_notes_template,
-            window,
-            cx,
-        );
-        set(
-            &self.validity_days,
-            settings.quotations_validity_days,
-            window,
-            cx,
-        );
+        self.fill_group(SettingsGroup::PriceBook, settings, window, cx);
+        self.fill_group(SettingsGroup::Quotations, settings, window, cx);
+    }
+
+    fn fill_group(
+        &self,
+        group: SettingsGroup,
+        settings: &AppSettings,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        match group {
+            SettingsGroup::PriceBook => {
+                set(
+                    &self.currency,
+                    settings.pricebook_currency.clone(),
+                    window,
+                    cx,
+                );
+                set(
+                    &self.rate,
+                    settings.pricebook_usd_to_jmd_rate.clone(),
+                    window,
+                    cx,
+                );
+                set(
+                    &self.margin,
+                    settings.pricebook_default_margin.clone(),
+                    window,
+                    cx,
+                );
+            }
+            SettingsGroup::Quotations => {
+                set(
+                    &self.quote_prefix,
+                    settings.quotations_prefix.clone(),
+                    window,
+                    cx,
+                );
+                set(
+                    &self.tax_rate,
+                    settings.quotations_tax_rate.clone(),
+                    window,
+                    cx,
+                );
+                set(
+                    &self.notes_template,
+                    settings.quotations_notes_template.clone(),
+                    window,
+                    cx,
+                );
+                set(
+                    &self.validity_days,
+                    settings.quotations_validity_days.clone(),
+                    window,
+                    cx,
+                );
+            }
+        }
     }
 
     /// Puts the built-in defaults of `page` into its inputs. Nothing is saved until Save.
@@ -82,8 +123,7 @@ impl SettingsForm {
         let Some(group) = page.group() else {
             return;
         };
-        let restored = self.current(cx).with_group(group, &AppSettings::default());
-        self.fill(&restored, window, cx);
+        self.fill_group(group, &AppSettings::default(), window, cx);
     }
 
     /// Shows `saved` for `page`'s fields only; unsaved edits on other pages stay as typed.
@@ -95,8 +135,7 @@ impl SettingsForm {
         cx: &mut App,
     ) {
         if let Some(group) = page.group() {
-            let shown = self.current(cx).with_group(group, &saved);
-            self.fill(&shown, window, cx);
+            self.fill_group(group, &saved, window, cx);
         }
         self.saved = saved;
     }
@@ -204,6 +243,7 @@ impl RootView {
                 match result {
                     Ok(settings) => {
                         this.settings_form.apply_page(page, settings, window, cx);
+                        this.refresh_latest_audit(window, cx);
                         window.push_notification(Notification::success("Settings saved."), cx);
                     }
                     Err(err) => this.settings_form.state.error = Some(format!("{err:#}")),

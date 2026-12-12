@@ -183,12 +183,7 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(entry) = self
-            .data
-            .price_entries
-            .find(|entry| entry.id == id)
-            .cloned()
-        else {
+        let Some(entry) = self.data.price_entries.get(id).cloned() else {
             return;
         };
         let defaults = self.price_defaults();

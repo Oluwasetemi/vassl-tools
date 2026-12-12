@@ -28,7 +28,7 @@ pub(super) fn panel(v: &ViewCtx<'_>, section: Section, cx: &mut Context<RootView
         Section::Pricebook => match v
             .selection
             .price_entry
-            .and_then(|id| v.data.price_entries.find(|entry| entry.id == id))
+            .and_then(|id| v.data.price_entries.get(id))
         {
             Some(entry) => price_detail(v, entry, cx),
             None => nothing_selected(IconName::BookOpen, "Select a price"),
@@ -45,11 +45,7 @@ pub(super) fn panel(v: &ViewCtx<'_>, section: Section, cx: &mut Context<RootView
             Some(supplier) => supplier_detail(v, supplier, cx),
             None => nothing_selected(IconName::Building2, "Select a supplier"),
         },
-        Section::AuditLog => match v
-            .selection
-            .audit
-            .and_then(|id| v.data.audit.find(|entry| entry.id == id))
-        {
+        Section::AuditLog => match v.selection.audit.and_then(|id| v.data.audit.get(id)) {
             Some(entry) => super::audit::detail(v, entry),
             None => nothing_selected(IconName::GalleryVerticalEnd, "Select a change"),
         },

@@ -55,6 +55,8 @@ pub(crate) struct ViewCtx<'a> {
     pub save: SaveState,
     /// Narrow window: the detail panel goes under the table instead of beside it.
     pub compact: bool,
+    /// A modal form or search palette currently covers the workspace.
+    pub overlay_open: bool,
     /// How many rows each table shows before "Show more"; sections not listed use the default.
     pub table_limits: &'a std::collections::HashMap<Section, usize>,
 }
@@ -317,7 +319,7 @@ fn section_metrics(section: Section, data: &Workspace) -> Vec<ViewMetric> {
             .filter(|project| project.status == status)
             .count()
     };
-    let restock = data.restock_alerts().len();
+    let restock = data.restock_count();
     match section {
         Section::Home => vec![
             metric(
@@ -357,9 +359,10 @@ fn section_metrics(section: Section, data: &Workspace) -> Vec<ViewMetric> {
             ]
         }
         Section::Pricebook => {
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
             let priced = products
                 .iter()
-                .filter(|product| data.current_price(product.id).is_some())
+                .filter(|product| data.current_price_as_of(product.id, &today).is_some())
                 .count();
             vec![
                 metric(

@@ -96,10 +96,6 @@ impl<T: Keyed> Collection<T> {
             }
         }
     }
-
-    pub fn find(&self, mut matches: impl FnMut(&T) -> bool) -> Option<&T> {
-        self.items.iter().find(|item| matches(item))
-    }
 }
 
 /// Keeps `selected` pointing at a row that still exists, falling back to the first row.

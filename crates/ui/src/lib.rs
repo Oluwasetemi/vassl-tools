@@ -89,6 +89,8 @@ pub struct RootView {
     overlay_trap: FocusHandle,
     /// Rows shown per table, raised by each table's "Show more" button.
     table_limits: std::collections::HashMap<Section, usize>,
+    /// Monotonic counter so stale audit queries never overwrite newer results.
+    audit_request_id: u64,
     _subscriptions: Vec<Subscription>,
     /// Redraws once a minute so "5m ago" style times in the sidebar stay current.
     _clock: Option<gpui::Task<()>>,
@@ -174,6 +176,7 @@ impl RootView {
             focus_handle: cx.focus_handle(),
             overlay_trap: cx.focus_handle(),
             table_limits: std::collections::HashMap::new(),
+            audit_request_id: 0,
             _subscriptions: subscriptions,
             _clock: None,
         };
@@ -382,6 +385,10 @@ impl RootView {
                 this.search.open = false;
                 this.data = Workspace::default();
                 this.selection = Selection::default();
+                this.table_limits.clear();
+                this.audit_request_id = this.audit_request_id.wrapping_add(1);
+                this.supplier_sort_ascending = true;
+                forms::clear(&[&this.supplier_filter, &this.audit_filter], window, cx);
                 this.close_all_forms();
                 this.auth.show(AuthMode::SignIn, window, cx);
             },
@@ -462,11 +469,16 @@ impl RootView {
             return;
         }
         self.focused_form = top;
-        let field = top.and_then(|form| self.first_field(form)).cloned();
-        let root = self.focus_handle.clone();
-        window.on_next_frame(move |window, cx| match field {
-            Some(field) => field.update(cx, |input, cx| input.focus(window, cx)),
-            None => root.focus(window, cx),
+        let target = match top {
+            Some(form) => match self.first_field(form).cloned() {
+                Some(field) => Err(field),
+                None => Ok(self.overlay_trap.clone()),
+            },
+            None => Ok(self.focus_handle.clone()),
+        };
+        window.on_next_frame(move |window, cx| match target {
+            Err(field) => field.update(cx, |input, cx| input.focus(window, cx)),
+            Ok(handle) => handle.focus(window, cx),
         });
     }
 
@@ -642,6 +654,7 @@ impl Render for RootView {
         let section = self.state.selected_section;
         let supplier_filter = self.supplier_filter.read(cx).value().to_string();
         let audit_filter = self.audit_filter.read(cx).value().to_string();
+        let overlay_open = self.overlay_open();
         let view = ViewCtx {
             theme,
             user: &user,
@@ -659,6 +672,7 @@ impl Render for RootView {
             db_path: self.db_path.as_deref(),
             save: self.save,
             compact: window.viewport_size().width < px(1180.),
+            overlay_open,
             table_limits: &self.table_limits,
         };
         let save = self.save;
@@ -756,13 +770,19 @@ impl Render for RootView {
                     .children(sidebar)
                     .child(main)
                     .when(!overlays.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .children(overlays)
-                                .focus_trap("overlay-trap", &self.overlay_trap),
-                        )
+                        let top = overlays.pop();
+                        this.child(div().absolute().inset_0().children(overlays).when_some(
+                            top,
+                            |layer, top| {
+                                layer.child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .child(top)
+                                        .focus_trap("overlay-trap", &self.overlay_trap),
+                                )
+                            },
+                        ))
                     })
                     .when_some(
                         ComponentRoot::render_notification_layer(window, cx),

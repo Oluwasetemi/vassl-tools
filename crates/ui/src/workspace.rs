@@ -213,6 +213,13 @@ pub(crate) enum DeleteTarget {
 
 impl RootView {
     pub(crate) fn refresh_latest_audit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .session
+            .as_ref()
+            .is_some_and(|user| user.can(Permission::Admin))
+        {
+            return;
+        }
         self.run_db(
             window,
             cx,
@@ -363,12 +370,17 @@ impl RootView {
                     .get(&Section::AuditLog)
                     .copied()
                     .unwrap_or(crate::views::TABLE_PAGE);
+                self.audit_request_id = self.audit_request_id.wrapping_add(1);
+                let request_id = self.audit_request_id;
                 self.data.audit.start_loading();
                 self.run_db(
                     window,
                     cx,
                     move |conn| list_audit(conn, &filter, limit),
-                    |this, result, _, _| {
+                    move |this, result, _, _| {
+                        if this.audit_request_id != request_id || this.session.is_none() {
+                            return;
+                        }
                         let entries = result.map(|mut page| {
                             let entries = std::mem::take(&mut page.entries);
                             this.data.audit_totals = page;
