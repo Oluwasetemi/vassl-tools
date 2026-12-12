@@ -23,6 +23,9 @@ pub use quotation::{
     Quotation, QuotationItem, QuotationStatus, QuotationTotals, DEPOSIT_SHARE,
 };
 pub use search::{search, SearchHit, SearchSources, SearchTarget, MAX_SEARCH_HITS};
-pub use settings::{AppSettings, SettingsGroup};
+pub use settings::{
+    AppSettings, SettingsGroup, DEFAULT_EXCHANGE_RATE_JMD, DEFAULT_GCT_PERCENT,
+    DEFAULT_VALIDITY_DAYS,
+};
 pub use supplier::{NewSupplier, Supplier};
 pub use validate::{is_iso_date, InputError, Validate};

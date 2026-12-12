@@ -16,16 +16,24 @@ pub struct AppSettings {
     pub quotations_validity_days: String,
 }
 
+/// USD→JMD rate used until an administrator sets one. The previous app's schema defaulted to
+/// 156, which it also used to mean "use the configured rate"; imports translate that sentinel.
+pub const DEFAULT_EXCHANGE_RATE_JMD: f64 = 157.5;
+/// GCT, in percent, until one is set.
+pub const DEFAULT_GCT_PERCENT: f64 = 15.0;
+/// How many days a quotation stays valid, until a default is set.
+pub const DEFAULT_VALIDITY_DAYS: i64 = 30;
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             pricebook_currency: "USD".into(),
-            pricebook_usd_to_jmd_rate: "157.50".into(),
+            pricebook_usd_to_jmd_rate: format!("{DEFAULT_EXCHANGE_RATE_JMD:.2}"),
             pricebook_default_margin: "30".into(),
             quotations_prefix: "VASSL".into(),
-            quotations_tax_rate: "15.0".into(),
+            quotations_tax_rate: format!("{DEFAULT_GCT_PERCENT:.1}"),
             quotations_notes_template: String::new(),
-            quotations_validity_days: "30".into(),
+            quotations_validity_days: DEFAULT_VALIDITY_DAYS.to_string(),
         }
     }
 }
@@ -39,6 +47,30 @@ pub enum SettingsGroup {
 }
 
 impl AppSettings {
+    /// The saved exchange rate, or [`DEFAULT_EXCHANGE_RATE_JMD`] if it is not a positive number.
+    pub fn exchange_rate_jmd(&self) -> f64 {
+        parse_number(&self.pricebook_usd_to_jmd_rate)
+            .filter(|rate| *rate > 0.0)
+            .unwrap_or(DEFAULT_EXCHANGE_RATE_JMD)
+    }
+
+    /// The saved GCT percentage, or [`DEFAULT_GCT_PERCENT`] if it is unreadable or negative.
+    pub fn gct_percent(&self) -> f64 {
+        parse_number(&self.quotations_tax_rate)
+            .filter(|gct| *gct >= 0.0)
+            .unwrap_or(DEFAULT_GCT_PERCENT)
+    }
+
+    /// The saved validity in days, or [`DEFAULT_VALIDITY_DAYS`] if it is not a positive number.
+    pub fn validity_days(&self) -> i64 {
+        self.quotations_validity_days
+            .trim()
+            .parse()
+            .ok()
+            .filter(|days| *days > 0)
+            .unwrap_or(DEFAULT_VALIDITY_DAYS)
+    }
+
     /// `self` with `group`'s fields taken from `from`; every other field is kept.
     #[must_use]
     pub fn with_group(&self, group: SettingsGroup, from: &AppSettings) -> AppSettings {
@@ -107,6 +139,13 @@ impl AppSettings {
     }
 }
 
+fn parse_number(text: &str) -> Option<f64> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,6 +174,16 @@ mod tests {
     #[test]
     fn defaults_are_valid() {
         assert_eq!(AppSettings::default().validate(), Ok(()));
+        assert_eq!(AppSettings::default().pricebook_usd_to_jmd_rate, "157.50");
+        let unreadable = AppSettings {
+            pricebook_usd_to_jmd_rate: "0".into(),
+            quotations_tax_rate: "inf".into(),
+            quotations_validity_days: "-3".into(),
+            ..AppSettings::default()
+        };
+        assert_eq!(unreadable.exchange_rate_jmd(), DEFAULT_EXCHANGE_RATE_JMD);
+        assert_eq!(unreadable.gct_percent(), DEFAULT_GCT_PERCENT);
+        assert_eq!(unreadable.validity_days(), DEFAULT_VALIDITY_DAYS);
     }
 
     #[test]

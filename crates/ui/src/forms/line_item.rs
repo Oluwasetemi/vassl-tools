@@ -183,15 +183,8 @@ impl RootView {
                     .and_then(|qid| self.data.quotation(qid))
                     .map(|quote| quote.exchange_rate_jmd)
                     .filter(|rate| rate.is_finite() && *rate > 0.0)
-                    .unwrap_or_else(|| {
-                        let default_rate =
-                            self.settings_form.quotation_defaults().exchange_rate_jmd;
-                        if default_rate.is_finite() && default_rate > 0.0 {
-                            default_rate
-                        } else {
-                            157.5
-                        }
-                    });
+                    // Always positive and finite: it falls back to the built-in default.
+                    .unwrap_or_else(|| self.settings_form.quotation_defaults().exchange_rate_jmd);
                 (format!("{:.2}", price.selling_price_usd / rate), None)
             }
             Some(price) => (

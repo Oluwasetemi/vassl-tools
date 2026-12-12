@@ -292,11 +292,13 @@ fn repair_dangling_references(conn: &Connection) -> Result<()> {
 /// The legacy app treated `<= 0` and `156` as "use the configured USD→JMD rate".
 /// Normalize those sentinels during legacy import without altering rewrite quotations.
 fn normalize_legacy_exchange_rates(conn: &Connection) -> Result<()> {
-    const DEFAULT_EXCHANGE_RATE_JMD: f64 = 157.5;
     let configured = get_setting(conn, "pricebook.usd_to_jmd_rate")?
-        .and_then(|raw| raw.trim().parse::<f64>().ok())
-        .filter(|rate| rate.is_finite() && *rate > 0.0)
-        .unwrap_or(DEFAULT_EXCHANGE_RATE_JMD);
+        .map(|raw| vassl_tools_core::AppSettings {
+            pricebook_usd_to_jmd_rate: raw,
+            ..Default::default()
+        })
+        .unwrap_or_default()
+        .exchange_rate_jmd();
     conn.execute(
         "UPDATE quotations SET exchange_rate_jmd = ?1 \
          WHERE exchange_rate_jmd <= 0 OR ABS(exchange_rate_jmd - 156.0) < 0.01",

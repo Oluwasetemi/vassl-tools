@@ -18,6 +18,10 @@ const BOOKKEEPING: &str = r#"CREATE TABLE IF NOT EXISTS schema_migrations (
         applied_at TEXT NOT NULL
     )"#;
 
+// Applied migrations are history and are never edited. Version 6 gives
+// `quotations.exchange_rate_jmd` a default of 156, the previous app's "use the configured rate"
+// sentinel. Every insert passes the rate explicitly, so that default is never used; the app's
+// default lives in `vassl_tools_core::DEFAULT_EXCHANGE_RATE_JMD`, and legacy imports translate 156.
 const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
@@ -231,6 +235,7 @@ const MIGRATIONS: &[Migration] = &[
 /// Applies every pending migration, each inside its own transaction together with its
 /// `schema_migrations` row, so a crash can never leave a step half-applied or unrecorded.
 pub fn migrate(conn: &Connection) -> Result<()> {
+    crate::session::init(conn)?;
     conn.execute_batch(BOOKKEEPING)?;
     let max_recorded: Option<i64> =
         conn.query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {

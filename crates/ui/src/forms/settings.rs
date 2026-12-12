@@ -127,16 +127,10 @@ impl SettingsForm {
 
     /// Saved quotation defaults; anything unreadable falls back to the built-in default.
     pub fn quotation_defaults(&self) -> QuotationDefaults {
-        let parse = |text: &str, fallback: f64| {
-            text.parse::<f64>()
-                .ok()
-                .filter(|v| v.is_finite() && *v >= 0.0)
-                .unwrap_or(fallback)
-        };
         QuotationDefaults {
-            exchange_rate_jmd: parse(&self.saved.pricebook_usd_to_jmd_rate, 157.5),
-            gct_percent: parse(&self.saved.quotations_tax_rate, 15.0),
-            validity_days: self.saved.quotations_validity_days.parse().unwrap_or(30),
+            exchange_rate_jmd: self.saved.exchange_rate_jmd(),
+            gct_percent: self.saved.gct_percent(),
+            validity_days: self.saved.validity_days(),
         }
     }
 

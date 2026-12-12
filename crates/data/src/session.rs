@@ -20,7 +20,10 @@ pub enum AccessError {
     Denied(Permission),
 }
 
-fn ensure_table(conn: &Connection) -> Result<()> {
+/// Creates this connection's session table. [`crate::migrate`] calls it, so every connection
+/// the app opens has it before the first sign-in check; the checks then need no setup of their
+/// own.
+pub(crate) fn init(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS session_user (
             slot INTEGER PRIMARY KEY CHECK (slot = 1),
@@ -31,7 +34,6 @@ fn ensure_table(conn: &Connection) -> Result<()> {
 }
 
 pub(crate) fn start(conn: &Connection, user_id: i64) -> Result<()> {
-    ensure_table(conn)?;
     conn.execute(
         "INSERT INTO temp.session_user (slot, user_id) VALUES (1, ?1) \
          ON CONFLICT(slot) DO UPDATE SET user_id = excluded.user_id",
@@ -42,14 +44,12 @@ pub(crate) fn start(conn: &Connection, user_id: i64) -> Result<()> {
 
 /// Ends the session on this connection. Later writes fail with [`AccessError::SignedOut`].
 pub fn sign_out(conn: &Connection) -> Result<()> {
-    ensure_table(conn)?;
     conn.execute("DELETE FROM temp.session_user", [])?;
     Ok(())
 }
 
 /// The signed-in user, re-read from `users` so a deactivated account loses access at once.
 pub fn current_user(conn: &Connection) -> Result<Option<AuthUser>> {
-    ensure_table(conn)?;
     let user_id: Option<i64> = conn
         .query_row(
             "SELECT user_id FROM temp.session_user WHERE slot = 1",
