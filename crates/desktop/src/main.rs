@@ -78,17 +78,24 @@ fn menus() -> Vec<Menu> {
     ]
 }
 
+fn non_empty_env_path(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
 /// Opens the per-user database. `VASSL_DB_PATH` and `VASSL_LEGACY_DB_PATH` point the app at other
 /// files, which keeps development and support sessions away from real data.
 fn open_database() -> Startup {
-    let path = std::env::var_os("VASSL_DB_PATH").map(PathBuf::from);
-    let legacy = std::env::var_os("VASSL_LEGACY_DB_PATH").map(PathBuf::from);
+    let path = non_empty_env_path("VASSL_DB_PATH");
+    let legacy = non_empty_env_path("VASSL_LEGACY_DB_PATH");
     match (path, legacy) {
         (None, None) => DbExecutor::open_default(),
-        (path, legacy) => DbExecutor::open_with_import(
-            path.unwrap_or_else(vassl_tools_data::default_db_path),
-            legacy.or_else(vassl_tools_data::find_legacy_database),
-        ),
+        // A custom target database must not auto-import real legacy data unless asked explicitly.
+        (Some(path), legacy) => DbExecutor::open_with_import(path, legacy),
+        (None, Some(legacy)) => {
+            DbExecutor::open_with_import(vassl_tools_data::default_db_path(), Some(legacy))
+        }
     }
 }
 
