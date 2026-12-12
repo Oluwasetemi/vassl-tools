@@ -30,7 +30,9 @@ pub use auth::{
     reset_password, set_user_status, sign_in, update_user, update_user_permissions, user_count,
     verify_password, NewUser, UserUpdate,
 };
-pub use backup::{apply_staged_restore, backup_database, stage_restore, staged_restore_path};
+pub use backup::{
+    apply_staged_restore, backup_database, stage_restore, staged_restore_path, DatabaseLock,
+};
 pub use import::import_rows;
 pub use legacy::{find_legacy_database, ImportReport, LegacyImport};
 pub use migrations::migrate;
@@ -104,6 +106,9 @@ pub struct OpenReport {
 #[derive(Clone)]
 pub struct DbExecutor {
     jobs: Sender<Job>,
+    /// Held for as long as any handle to the worker lives, so no other process opens or swaps
+    /// the same database meanwhile.
+    _lock: std::sync::Arc<DatabaseLock>,
 }
 
 type Job = Box<dyn FnOnce(&mut Connection) + Send + 'static>;
@@ -143,6 +148,7 @@ impl DbExecutor {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).context("failed to create database directory")?;
         }
+        let lock = std::sync::Arc::new(DatabaseLock::acquire(&path)?);
         let restored_over = backup::apply_staged_restore(&path)?;
 
         // ohmyrust:allow UNBOUNDED_CHANNEL reason="jobs are submitted one per user action; a bound would only block the UI thread"
@@ -177,7 +183,7 @@ impl DbExecutor {
             }
         };
         Ok((
-            Self { jobs },
+            Self { jobs, _lock: lock },
             OpenReport {
                 path,
                 legacy_import,

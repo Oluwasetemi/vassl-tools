@@ -55,6 +55,74 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// Exclusive ownership of a database file, held for as long as the app has it open.
+///
+/// Restores swap files on disk, so a second copy of the app must never have the same database
+/// open at that moment. The lock is an OS file lock on `<db>.lock`, released when this value is
+/// dropped or the process ends (even if it crashes).
+#[derive(Debug)]
+pub struct DatabaseLock {
+    _file: std::fs::File,
+}
+
+impl DatabaseLock {
+    /// Takes the lock for `db_path`, or fails if another process holds it.
+    pub fn acquire(db_path: &Path) -> Result<Self> {
+        let path = with_suffix(db_path, ".lock");
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .with_context(|| format!("Could not open {}", path.display()))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) => bail!(
+                "VASSL Tools is already open with this database ({}). Close the other window first.",
+                db_path.display()
+            ),
+            Err(std::fs::TryLockError::Error(err)) => {
+                Err(err).with_context(|| format!("Could not lock {}", path.display()))
+            }
+        }
+    }
+}
+
+/// Records an in-progress swap: the prefix the live files are being moved to.
+fn restore_journal_path(db_path: &Path) -> PathBuf {
+    with_suffix(db_path, ".restore-journal")
+}
+
+/// Finishes or undoes a swap that a previous start left half done, using its journal.
+///
+/// If the staged copy is still there, the live files were being moved aside: they are put
+/// back, and the staged restore is retried normally. If it is gone, the swap completed and only
+/// the journal was left behind.
+fn recover_interrupted_restore(db_path: &Path) -> Result<()> {
+    let journal = restore_journal_path(db_path);
+    let Ok(kept) = std::fs::read_to_string(&journal) else {
+        return Ok(());
+    };
+    let kept = PathBuf::from(kept.trim());
+    if staged_restore_path(db_path).exists() {
+        for suffix in ["", "-wal", "-shm"] {
+            let backup = with_suffix(&kept, suffix);
+            let target = with_suffix(db_path, suffix);
+            if backup.exists() && !target.exists() {
+                std::fs::rename(&backup, &target).with_context(|| {
+                    format!(
+                        "Could not put {} back after an interrupted restore",
+                        backup.display()
+                    )
+                })?;
+            }
+        }
+    }
+    std::fs::remove_file(&journal)
+        .with_context(|| format!("Could not remove {}", journal.display()))
+}
+
 fn unique_temp_path(target: &Path, tag: &str) -> PathBuf {
     let parent = target
         .parent()
@@ -274,7 +342,11 @@ fn unique_backup_prefix(db_path: &Path) -> PathBuf {
 /// If a restore is staged for `db_path`, validates it, moves the current database (and its WAL
 /// files) aside as `<name>.before-restore-<time>`, and puts the staged copy in its place.
 /// Returns the path the old database was kept at. Call before opening the database.
+///
+/// The caller must hold the [`DatabaseLock`] for `db_path`. A swap interrupted by a crash or
+/// power cut is recovered first, from its journal.
 pub fn apply_staged_restore(db_path: &Path) -> Result<Option<PathBuf>> {
+    recover_interrupted_restore(db_path)?;
     let staged = staged_restore_path(db_path);
     if !staged.exists() {
         return Ok(None);
@@ -288,12 +360,16 @@ pub fn apply_staged_restore(db_path: &Path) -> Result<Option<PathBuf>> {
     }
 
     let kept = unique_backup_prefix(db_path);
+    let journal = restore_journal_path(db_path);
+    std::fs::write(&journal, kept.as_os_str().as_encoded_bytes())
+        .with_context(|| format!("Could not write {}", journal.display()))?;
     let mut moved = Vec::new();
     for suffix in ["", "-wal", "-shm"] {
         let current = with_suffix(db_path, suffix);
         if current.exists() {
             if let Err(err) = std::fs::rename(&current, with_suffix(&kept, suffix)) {
                 rollback_moved(db_path, &kept, &moved);
+                let _ = std::fs::remove_file(&journal);
                 return Err(err)
                     .with_context(|| format!("Could not move {} aside", current.display()));
             }
@@ -302,8 +378,10 @@ pub fn apply_staged_restore(db_path: &Path) -> Result<Option<PathBuf>> {
     }
     if let Err(err) = std::fs::rename(&staged, db_path) {
         rollback_moved(db_path, &kept, &moved);
+        let _ = std::fs::remove_file(&journal);
         return Err(err).context("Could not put the restored database in place");
     }
+    let _ = std::fs::remove_file(&journal);
     Ok(Some(kept))
 }
 
@@ -376,6 +454,70 @@ mod tests {
         assert_eq!(list_products(&restored).unwrap()[0].sku, "CAM-1");
 
         assert_eq!(apply_staged_restore(&db_path).unwrap(), None);
+    }
+
+    /// A live database at `db_path` signed in as `other`, and a staged restore of a backup
+    /// holding product `CAM-1`.
+    fn staged_restore_fixture(dir: &Path) -> PathBuf {
+        let conn = test_support::signed_in_conn();
+        test_support::product(&conn, "CAM-1");
+        let backup = dir.join("backup.sqlite");
+        backup_database(&conn, &backup).unwrap();
+        let db_path = dir.join("vassl.db");
+        let live = open_connection(&db_path).unwrap();
+        crate::create_first_admin(&live, "other", "secret123").unwrap();
+        stage_restore(&live, &backup, &db_path).unwrap();
+        db_path
+    }
+
+    #[test]
+    fn a_second_process_cannot_take_the_database_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("vassl.db");
+        let held = DatabaseLock::acquire(&db_path).unwrap();
+        let err = DatabaseLock::acquire(&db_path).unwrap_err();
+        assert!(err.to_string().contains("already open"), "{err}");
+        drop(held);
+        DatabaseLock::acquire(&db_path).unwrap();
+    }
+
+    #[test]
+    fn an_interrupted_swap_is_undone_then_the_restore_is_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = staged_restore_fixture(dir.path());
+        // Simulate a crash after the live file was moved aside but before the staged copy moved.
+        let kept = unique_backup_prefix(&db_path);
+        std::fs::write(
+            restore_journal_path(&db_path),
+            kept.as_os_str().as_encoded_bytes(),
+        )
+        .unwrap();
+        std::fs::rename(&db_path, &kept).unwrap();
+        assert!(!db_path.exists());
+
+        let kept_now = apply_staged_restore(&db_path).unwrap().unwrap();
+        assert!(!restore_journal_path(&db_path).exists());
+        let old = open_connection(&kept_now).unwrap();
+        sign_in(&old, "other", "secret123").unwrap().unwrap();
+        let restored = open_connection(&db_path).unwrap();
+        assert_eq!(list_products(&restored).unwrap()[0].sku, "CAM-1");
+    }
+
+    #[test]
+    fn a_journal_left_after_a_finished_swap_is_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = staged_restore_fixture(dir.path());
+        apply_staged_restore(&db_path).unwrap().unwrap();
+        std::fs::write(
+            restore_journal_path(&db_path),
+            b"/nowhere/vassl.db.before-restore",
+        )
+        .unwrap();
+
+        assert_eq!(apply_staged_restore(&db_path).unwrap(), None);
+        assert!(!restore_journal_path(&db_path).exists());
+        let restored = open_connection(&db_path).unwrap();
+        assert_eq!(list_products(&restored).unwrap()[0].sku, "CAM-1");
     }
 
     #[test]
