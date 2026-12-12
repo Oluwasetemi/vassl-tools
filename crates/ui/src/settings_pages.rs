@@ -61,6 +61,7 @@ pub(crate) enum Control {
     Version,
     Updates,
     DataFile,
+    Logs,
     AddUser,
     /// Expands to one row per account.
     Users,
@@ -215,6 +216,11 @@ impl SettingsPage {
                         "Data file",
                         "Everything is saved in this SQLite file on this computer.",
                         Control::DataFile,
+                    ),
+                    row(
+                        "Logs",
+                        "What the app did and any errors, one file a day for two weeks. Send these when reporting a problem.",
+                        Control::Logs,
                     ),
                 ],
             }],

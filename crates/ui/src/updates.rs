@@ -164,6 +164,7 @@ impl RootView {
             this.update_in(cx, |this, window, cx| {
                 this.updates.status = match result {
                     Ok(Some(update)) => {
+                        tracing::info!(version = %update.version, "update available");
                         window.push_notification(
                             Notification::info(format!(
                                 "Version {} is ready to download from Settings › About.",
@@ -190,6 +191,8 @@ impl RootView {
                     Err(err) => {
                         if manual {
                             Self::notify_error(window, "Could not check for updates", &err, cx);
+                        } else {
+                            tracing::warn!("background update check failed: {err:#}");
                         }
                         UpdateStatus::Failed {
                             message: format!("{err:#}"),
@@ -271,7 +274,10 @@ impl RootView {
             let result = while_running(job, ticker).await;
             this.update_in(cx, |this, window, cx| {
                 this.updates.status = match result {
-                    Ok(download) => UpdateStatus::Ready(download),
+                    Ok(download) => {
+                        tracing::info!(version = %download.version, "update downloaded and verified");
+                        UpdateStatus::Ready(download)
+                    }
                     Err(err) => {
                         Self::notify_error(window, "The update did not download", &err, cx);
                         UpdateStatus::Failed {
@@ -306,11 +312,15 @@ impl RootView {
                 .await;
             this.update_in(cx, |this, window, cx| match result {
                 Ok(vassl_tools_update::Installed::Restart(restart_path)) => {
+                    tracing::info!(path = %restart_path.display(), "update installed; restarting");
                     cx.set_restart_path(restart_path);
                     cx.restart();
                 }
                 // Windows Installer takes over and starts the app again when it is done.
-                Ok(vassl_tools_update::Installed::HandedOff) => cx.quit(),
+                Ok(vassl_tools_update::Installed::HandedOff) => {
+                    tracing::info!("update handed to Windows Installer; quitting");
+                    cx.quit();
+                }
                 Err(err) => {
                     Self::notify_error(window, "The update could not be installed", &err, cx);
                     this.updates.status = UpdateStatus::Failed {

@@ -242,6 +242,14 @@ impl RootView {
 }
 
 fn notify_import(summary: &ImportSummary, window: &mut Window, cx: &mut Context<RootView>) {
+    tracing::info!(
+        errors = summary.errors.len(),
+        "spreadsheet import: {}",
+        summary.describe()
+    );
+    for error in &summary.errors {
+        tracing::warn!("spreadsheet import row: {error}");
+    }
     let notification = if summary.errors.is_empty() {
         Notification::success(summary.describe())
     } else {

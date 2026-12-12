@@ -422,6 +422,21 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
             v.db_path
                 .map_or_else(|| "Not open".to_owned(), |path| path.display().to_string()),
         ),
+        Control::Logs => Button::new("settings-show-logs")
+            .outline()
+            .small()
+            .icon(IconName::FolderOpen)
+            .label("Show logs")
+            .on_click(cx.listener(|_, _, _, cx| {
+                let dir = vassl_tools_data::logs_dir();
+                // The folder is created at startup; open it, or its parent if logging failed.
+                if dir.is_dir() {
+                    cx.open_with_system(&dir);
+                } else if let Some(parent) = dir.parent() {
+                    cx.reveal_path(parent);
+                }
+            }))
+            .into_any_element(),
         Control::RevealDataFile => Button::new("settings-reveal-data")
             .outline()
             .small()

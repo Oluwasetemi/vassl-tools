@@ -59,6 +59,14 @@ pub use suppliers::{
 };
 
 /// Returns the default per-user database path.
+/// Where the app writes its daily log files: `<data_local_dir>/VASSL/logs`.
+pub fn logs_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("VASSL")
+        .join("logs")
+}
+
 pub fn default_db_path() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -149,7 +157,12 @@ impl DbExecutor {
             std::fs::create_dir_all(parent).context("failed to create database directory")?;
         }
         let lock = std::sync::Arc::new(DatabaseLock::acquire(&path)?);
-        let restored_over = backup::apply_staged_restore(&path)?;
+        let restored_over = backup::apply_staged_restore(&path).inspect_err(|err| {
+            tracing::error!("could not apply the staged restore: {err:#}");
+        })?;
+        if let Some(kept) = &restored_over {
+            tracing::info!(kept = %kept.display(), "restored a backup; the previous data was kept");
+        }
 
         // ohmyrust:allow UNBOUNDED_CHANNEL reason="jobs are submitted one per user action; a bound would only block the UI thread"
         let (jobs, rx) = mpsc::channel::<Job>();
@@ -167,6 +180,7 @@ impl DbExecutor {
         {
             Ok(import) => import,
             Err(err) => {
+                tracing::error!("database startup failed: {err:#}");
                 if let Some(kept) = restored_over {
                     return Err(match backup::rollback_restore(&path, &kept) {
                         Ok(()) => err.context(format!(
@@ -218,12 +232,14 @@ fn db_thread(
     let mut conn = match open_connection(&path) {
         Ok(conn) => conn,
         Err(err) => {
+            tracing::error!(path = %path.display(), "could not open the database: {err:#}");
             // Startup is waiting on this channel; if it has gone there is nobody left to tell.
             ready.send(Err(err)).ok();
             return;
         }
     };
     let import = legacy::import_if_fresh(&mut conn, legacy.as_deref());
+    tracing::info!(path = %path.display(), legacy_import = ?import, "database open");
     if ready.send(Ok(import)).is_err() {
         return;
     }
@@ -231,6 +247,7 @@ fn db_thread(
     for job in rx {
         job(&mut conn);
     }
+    tracing::info!("database worker stopped");
 }
 
 pub fn open_connection(path: &Path) -> Result<Connection> {

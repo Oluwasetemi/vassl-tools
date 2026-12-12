@@ -222,6 +222,7 @@ impl RootView {
     }
 
     fn notify_error(window: &mut Window, title: &str, err: &anyhow::Error, cx: &mut Context<Self>) {
+        tracing::warn!("{title}: {err:#}");
         window.push_notification(
             Notification::error(format!("{err:#}")).title(title.to_owned()),
             cx,
