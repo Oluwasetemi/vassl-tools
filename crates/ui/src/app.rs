@@ -4,7 +4,7 @@ use vassl_tools_core::{AuthUser, Permission};
 
 use crate::nav::SidebarGroup;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Section {
     #[default]
     Home,

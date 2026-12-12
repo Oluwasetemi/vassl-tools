@@ -1,12 +1,51 @@
+use std::collections::HashMap;
+
 use anyhow::Result;
+use vassl_tools_core::{
+    AuditEntry, AuthUser, PriceEntry, Product, Project, Quotation, QuotationItem, StockEntry,
+    Supplier,
+};
+
+/// A record with a database id.
+pub(crate) trait Keyed {
+    fn key(&self) -> i64;
+}
+
+macro_rules! keyed_by_id {
+    ($($ty:ty),* $(,)?) => {
+        $(impl Keyed for $ty {
+            fn key(&self) -> i64 {
+                self.id
+            }
+        })*
+    };
+}
+
+keyed_by_id!(
+    AuditEntry,
+    AuthUser,
+    PriceEntry,
+    Product,
+    Project,
+    Quotation,
+    QuotationItem,
+    StockEntry,
+    Supplier,
+);
 
 /// A list loaded from the database, with its own loading and error state so a failure in one
 /// module is shown in that module.
+///
+/// Rows are looked up by id through an index rebuilt whenever the rows change, because views
+/// resolve ids (a price's product, a quotation's project) for every row on every frame.
 #[derive(Debug)]
 pub(crate) struct Collection<T> {
     pub items: Vec<T>,
     pub loading: bool,
     pub error: Option<String>,
+    index: HashMap<i64, usize>,
+    /// Bumped whenever `items` is replaced, so caches built from it know to rebuild.
+    generation: u64,
 }
 
 impl<T> Default for Collection<T> {
@@ -15,18 +54,34 @@ impl<T> Default for Collection<T> {
             items: Vec::new(),
             loading: false,
             error: None,
+            index: HashMap::new(),
+            generation: 0,
         }
     }
 }
 
-impl<T> Collection<T> {
+impl<T: Keyed> Collection<T> {
+    /// The row with database id `id`.
+    pub fn get(&self, id: i64) -> Option<&T> {
+        self.index.get(&id).and_then(|&at| self.items.get(at))
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
     pub fn start_loading(&mut self) {
         self.loading = true;
         self.error = None;
     }
 
     pub fn replace(&mut self, items: Vec<T>) {
+        self.index = items
+            .iter()
+            .enumerate()
+            .map(|(at, item)| (item.key(), at))
+            .collect();
         self.items = items;
+        self.generation += 1;
         self.loading = false;
         self.error = None;
     }
@@ -58,6 +113,26 @@ pub(crate) fn keep_selection<T>(selected: &mut Option<i64>, items: &[T], id: imp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl Keyed for i64 {
+        fn key(&self) -> i64 {
+            *self
+        }
+    }
+
+    #[test]
+    fn rows_are_found_by_id_and_replacing_bumps_the_generation() {
+        let mut list = Collection::default();
+        assert_eq!(list.generation(), 0);
+        list.replace(vec![30_i64, 10, 20]);
+        assert_eq!(list.get(10), Some(&10));
+        assert_eq!(list.get(99), None);
+        assert_eq!(list.generation(), 1);
+        list.replace(vec![40]);
+        assert_eq!(list.get(10), None, "the index follows the new rows");
+        assert_eq!(list.get(40), Some(&40));
+        assert_eq!(list.generation(), 2);
+    }
 
     #[test]
     fn failed_load_keeps_items_and_records_error() {

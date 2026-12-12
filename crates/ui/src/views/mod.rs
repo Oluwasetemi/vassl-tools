@@ -54,6 +54,17 @@ pub(crate) struct ViewCtx<'a> {
     pub save: SaveState,
     /// Narrow window: the detail panel goes under the table instead of beside it.
     pub compact: bool,
+    /// How many rows each table shows before "Show more"; sections not listed use the default.
+    pub table_limits: &'a std::collections::HashMap<Section, usize>,
+}
+
+impl ViewCtx<'_> {
+    pub fn row_limit(&self, section: Section) -> usize {
+        self.table_limits
+            .get(&section)
+            .copied()
+            .unwrap_or(tables::TABLE_PAGE)
+    }
 }
 
 pub(crate) fn section_icon(section: Section) -> IconName {

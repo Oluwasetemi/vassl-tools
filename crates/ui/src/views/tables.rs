@@ -151,7 +151,17 @@ pub(super) fn section_table(
     if table.rows.is_empty() {
         return empty_table(v, section, cx);
     }
-    record_table(v.theme, section, table, cx)
+    record_table(v.theme, section, table, v.row_limit(section), cx)
+}
+
+/// Rows a table draws at first, and how many more each "Show more" adds. Drawing every row of a
+/// large catalogue on every frame made scrolling and typing slow.
+pub(crate) const TABLE_PAGE: usize = 200;
+
+/// How many of `total` rows to draw under `limit`, and how many are left for "Show more".
+pub(crate) fn visible_rows(total: usize, limit: usize) -> (usize, usize) {
+    let shown = total.min(limit);
+    (shown, total - shown)
 }
 
 fn empty_table(v: &ViewCtx<'_>, section: Section, cx: &mut Context<RootView>) -> AnyElement {
@@ -232,9 +242,12 @@ pub(super) struct RecordRow {
 fn record_table(
     theme: Theme,
     section: Section,
-    table: RecordTable,
+    mut table: RecordTable,
+    limit: usize,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
+    let (shown, hidden) = visible_rows(table.rows.len(), limit);
+    table.rows.truncate(shown);
     let head = |title: &'static str| {
         TableHead::new()
             .bg(theme.surface)
@@ -242,7 +255,7 @@ fn record_table(
             .child(title)
     };
     let [first, second, third] = table.headers;
-    Table::new()
+    let grid = Table::new()
         .accessibility_label(format!("{} table", section.label()))
         .bg(theme.main_bg)
         .text_color(theme.foreground)
@@ -309,7 +322,35 @@ fn record_table(
                 } else {
                     button.secondary()
                 }))
-        })))
+        })));
+    v_flex()
+        .w_full()
+        .child(grid)
+        .when(hidden > 0, |this| {
+            this.child(
+                h_flex()
+                    .justify_center()
+                    .gap_3()
+                    .py(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(theme.muted_strong)
+                            .child(format!("Showing {shown} of {}", shown + hidden)),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("show-more-{section:?}")))
+                            .small()
+                            .ghost()
+                            .label(format!("Show {} more", hidden.min(TABLE_PAGE)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                *this.table_limits.entry(section).or_insert(TABLE_PAGE) +=
+                                    TABLE_PAGE;
+                                cx.notify();
+                            })),
+                    ),
+            )
+        })
         .into_any_element()
 }
 
@@ -543,5 +584,18 @@ impl RootView {
             Section::AuditLog => self.selection.audit = Some(id),
             Section::Home | Section::Settings => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tables_show_a_page_of_rows_and_count_the_rest() {
+        assert_eq!(visible_rows(50, TABLE_PAGE), (50, 0));
+        assert_eq!(visible_rows(TABLE_PAGE, TABLE_PAGE), (TABLE_PAGE, 0));
+        assert_eq!(visible_rows(1_250, TABLE_PAGE), (TABLE_PAGE, 1_050));
+        assert_eq!(visible_rows(1_250, 3 * TABLE_PAGE), (600, 650));
     }
 }

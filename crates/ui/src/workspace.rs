@@ -47,6 +47,16 @@ pub(crate) struct Workspace {
     pub audit: Collection<AuditEntry>,
     /// Every account; loaded for administrators only.
     pub users: Collection<AuthUser>,
+    /// The current price of each product, worked out once per price list and day.
+    current_prices: std::cell::RefCell<CurrentPrices>,
+}
+
+/// Which price entry is in force for each product, as of `day`, for one version of the list.
+#[derive(Default)]
+struct CurrentPrices {
+    day: String,
+    generation: Option<u64>,
+    by_product: HashMap<i64, usize>,
 }
 
 impl Workspace {
@@ -101,19 +111,19 @@ impl Workspace {
     }
 
     pub fn product(&self, id: i64) -> Option<&Product> {
-        self.products.find(|product| product.id == id)
+        self.products.get(id)
     }
 
     pub fn project(&self, id: i64) -> Option<&Project> {
-        self.projects.find(|project| project.id == id)
+        self.projects.get(id)
     }
 
     pub fn supplier(&self, id: i64) -> Option<&Supplier> {
-        self.suppliers.find(|supplier| supplier.id == id)
+        self.suppliers.get(id)
     }
 
     pub fn quotation(&self, id: i64) -> Option<&Quotation> {
-        self.quotations.find(|quotation| quotation.id == id)
+        self.quotations.get(id)
     }
 
     pub fn quotation_count(&self, project_id: i64) -> usize {
@@ -131,18 +141,41 @@ impl Workspace {
     }
 
     pub fn current_price_as_of(&self, product_id: i64, today: &str) -> Option<&PriceEntry> {
-        self.price_entries
-            .items
-            .iter()
-            .filter(|entry| {
-                entry.product_id == product_id && entry.effective_date.as_str() <= today
-            })
-            .max_by(|left, right| {
-                left.effective_date
-                    .cmp(&right.effective_date)
-                    .then(left.id.cmp(&right.id))
-            })
+        let generation = self.price_entries.generation();
+        let mut cache = self.current_prices.borrow_mut();
+        if cache.generation != Some(generation) || cache.day != today {
+            *cache = CurrentPrices {
+                day: today.to_owned(),
+                generation: Some(generation),
+                by_product: current_price_index(&self.price_entries.items, today),
+            };
+        }
+        let at = *cache.by_product.get(&product_id)?;
+        drop(cache);
+        self.price_entries.items.get(at)
     }
+}
+
+/// For each product, the index of its entry in force on `today`: the latest effective date not
+/// in the future, ties broken by the newest id. One pass over the list.
+fn current_price_index(entries: &[PriceEntry], today: &str) -> HashMap<i64, usize> {
+    let mut best: HashMap<i64, usize> = HashMap::new();
+    for (at, entry) in entries.iter().enumerate() {
+        if entry.effective_date.as_str() > today {
+            continue;
+        }
+        best.entry(entry.product_id)
+            .and_modify(|current| {
+                let held = &entries[*current];
+                if (entry.effective_date.as_str(), entry.id)
+                    > (held.effective_date.as_str(), held.id)
+                {
+                    *current = at;
+                }
+            })
+            .or_insert(at);
+    }
+    best
 }
 
 /// The row picked in each section.
@@ -525,6 +558,41 @@ mod tests {
         assert_eq!(
             data.current_price(7).map(|e| e.selling_price_usd),
             Some(10.0)
+        );
+    }
+
+    #[test]
+    fn current_price_breaks_same_day_ties_by_newest_entry_per_product() {
+        let entry = |id, product_id, date: &str, price| PriceEntry {
+            id,
+            product_id,
+            quantity: 1.0,
+            cost_price_usd: 0.0,
+            duty_cost_usd: 0.0,
+            markup_percent: 0.0,
+            selling_price_usd: price,
+            effective_date: date.into(),
+            notes: None,
+            currency: "USD".into(),
+        };
+        let mut data = Workspace::default();
+        data.price_entries.replace(vec![
+            entry(5, 1, "2026-01-01", 50.0),
+            entry(3, 1, "2026-01-01", 30.0),
+            entry(4, 2, "2026-02-01", 40.0),
+            entry(6, 2, "2026-03-01", 60.0),
+        ]);
+        let price = |id| {
+            data.current_price_as_of(id, "2026-02-15")
+                .map(|e| e.selling_price_usd)
+        };
+        assert_eq!(price(1), Some(50.0));
+        assert_eq!(price(2), Some(40.0));
+        assert_eq!(
+            data.current_price_as_of(2, "2026-03-01")
+                .map(|e| e.selling_price_usd),
+            Some(60.0),
+            "a new day is worked out again"
         );
     }
 }
