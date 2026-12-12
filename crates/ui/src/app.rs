@@ -81,6 +81,8 @@ impl Section {
 #[derive(Debug, Default)]
 pub struct AppState {
     pub selected_section: Section,
+    /// Where closing Settings returns to.
+    pub before_settings: Section,
     pub sidebar_collapsed: bool,
 }
 
@@ -90,6 +92,9 @@ impl AppState {
     }
 
     pub fn select(&mut self, section: Section) {
+        if section == Section::Settings && self.selected_section != Section::Settings {
+            self.before_settings = self.selected_section;
+        }
         self.selected_section = section;
     }
 
@@ -97,6 +102,9 @@ impl AppState {
     pub fn restrict_to(&mut self, user: &AuthUser) {
         if !self.selected_section.is_visible_to(user) {
             self.selected_section = Section::Home;
+        }
+        if !self.before_settings.is_visible_to(user) {
+            self.before_settings = Section::Home;
         }
     }
 
@@ -145,6 +153,15 @@ mod tests {
                 Section::Settings
             ]
         );
+    }
+
+    #[test]
+    fn closing_settings_returns_where_it_was_opened() {
+        let mut state = AppState::new();
+        state.select(Section::Projects);
+        state.select(Section::Settings);
+        state.select(Section::Settings);
+        assert_eq!(state.before_settings, Section::Projects);
     }
 
     #[test]

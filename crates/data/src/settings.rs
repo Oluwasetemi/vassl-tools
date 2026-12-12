@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{get_setting, session, set_setting, write};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
     pub pricebook_currency: String,
     pub pricebook_usd_to_jmd_rate: String,

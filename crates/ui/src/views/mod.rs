@@ -4,6 +4,7 @@ mod audit;
 mod dashboard;
 mod detail;
 mod quotation;
+mod settings;
 mod tables;
 
 use gpui::{
@@ -47,6 +48,7 @@ pub(crate) struct ViewCtx<'a> {
     pub audit_filter: &'a str,
     pub audit_filter_input: &'a gpui::Entity<InputState>,
     pub settings_form: &'a SettingsForm,
+    pub db_path: Option<&'a std::path::Path>,
     pub save: SaveState,
     /// Narrow window: the detail panel goes under the table instead of beside it.
     pub compact: bool,
@@ -73,8 +75,7 @@ pub(crate) fn primary_action(section: Section, user: &AuthUser) -> Option<&'stat
         Section::Quotations => Some("New quotation"),
         Section::Projects => Some("New project"),
         Section::Suppliers => Some("New supplier"),
-        Section::Settings => Some("Save settings"),
-        Section::Home | Section::AuditLog => None,
+        Section::Home | Section::AuditLog | Section::Settings => None,
     }
     .filter(|_| section.is_visible_to(user))
 }
@@ -213,6 +214,10 @@ pub(crate) fn sidebar(
         )
 }
 
+pub(crate) fn settings_screen(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement {
+    settings::render(v, cx)
+}
+
 pub(crate) fn main_content(
     v: &ViewCtx<'_>,
     section: Section,
@@ -302,13 +307,8 @@ fn page_header(
 fn section_body(v: &ViewCtx<'_>, section: Section, cx: &mut Context<RootView>) -> AnyElement {
     match section {
         Section::Home => dashboard::render(v, cx),
-        Section::Settings => panel(
-            v.theme,
-            "Preferences",
-            section,
-            None,
-            v.settings_form.render(v.theme, v.user),
-        ),
+        // Settings has its own screen; see [`settings_screen`].
+        Section::Settings => div().into_any_element(),
         _ => {
             let toolbar = tables::toolbar(v, section, cx);
             let table = tables::section_table(v, section, cx);

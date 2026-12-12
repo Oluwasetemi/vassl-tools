@@ -1,0 +1,327 @@
+//! The Settings screen: its own navigation with search, a breadcrumb header, and pages of
+//! headed card groups whose rows put a title and description on the left and a control on the
+//! right.
+
+use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, Keystroke, SharedString};
+use gpui_component::{
+    button::{Button, ButtonVariants},
+    h_flex,
+    input::Input,
+    kbd::Kbd,
+    scroll::ScrollableElement as _,
+    v_flex, Disableable as _, Icon, IconName, Sizable as _,
+};
+
+use super::ViewCtx;
+use crate::{
+    actions::SHORTCUTS,
+    forms::{error_tag, user_role},
+    settings_pages::{visible_nav, Control, SettingsPage},
+    theme::Theme,
+    RootView,
+};
+
+fn page_icon(page: SettingsPage) -> IconName {
+    match page {
+        SettingsPage::General => IconName::Settings2,
+        SettingsPage::PriceBook => IconName::BookOpen,
+        SettingsPage::Quotations => IconName::FileText,
+        SettingsPage::Shortcuts => IconName::SquareTerminal,
+        SettingsPage::About => IconName::Info,
+    }
+}
+
+pub(super) fn render(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement {
+    let form = v.settings_form;
+    let query = form.search.read(cx).value().to_string();
+    let page = form.page;
+    h_flex()
+        .size_full()
+        .items_start()
+        .child(nav(v.theme, form, &query, cx))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(header(v, page, cx))
+                .child(
+                    div().flex_1().min_h_0().overflow_y_scrollbar().child(
+                        v_flex()
+                            .w_full()
+                            .max_w(px(820.))
+                            .mx_auto()
+                            .px(px(40.))
+                            .py(px(32.))
+                            .gap(px(28.))
+                            .children(page_body(v, page, &query, cx))
+                            .when_some(form.state.error.clone(), |this, error| {
+                                this.child(error_tag(error))
+                            }),
+                    ),
+                ),
+        )
+        .into_any_element()
+}
+
+fn nav(
+    theme: Theme,
+    form: &crate::forms::SettingsForm,
+    query: &str,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
+    let selected = form.page;
+    let groups = visible_nav(query);
+    v_flex()
+        .w(px(260.))
+        .flex_none()
+        .h_full()
+        .gap_1()
+        .p(px(14.))
+        .border_r_1()
+        .border_color(theme.border)
+        .bg(theme.sidebar_bg)
+        .child(
+            div().pb(px(10.)).child(
+                Input::new(&form.search)
+                    .prefix(IconName::Search)
+                    .cleanable(true),
+            ),
+        )
+        .when(groups.is_empty(), |this| {
+            this.child(
+                div()
+                    .px(px(10.))
+                    .text_size(px(13.))
+                    .text_color(theme.muted)
+                    .child("No settings match."),
+            )
+        })
+        .children(groups.into_iter().map(|(heading, pages)| {
+            v_flex()
+                .gap_1()
+                .when_some(heading, |this, heading| {
+                    this.child(
+                        div()
+                            .pt(px(14.))
+                            .pb(px(4.))
+                            .px(px(10.))
+                            .text_size(px(12.))
+                            .text_color(theme.muted)
+                            .child(heading),
+                    )
+                })
+                .children(pages.into_iter().map(|page| {
+                    let active = page == selected;
+                    h_flex()
+                        .id(SharedString::from(format!("settings-nav-{page:?}")))
+                        .gap_3()
+                        .items_center()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(10.))
+                        .cursor_pointer()
+                        .text_size(px(14.))
+                        .when(active, |this| {
+                            this.bg(theme.selected).text_color(theme.bright_white)
+                        })
+                        .when(!active, |this| {
+                            this.text_color(theme.muted_strong)
+                                .hover(|style| style.bg(theme.hover))
+                        })
+                        .child(Icon::new(page_icon(page)).size(px(16.)))
+                        .child(page.label())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.settings_form.page = page;
+                            cx.notify();
+                        }))
+                }))
+        }))
+}
+
+fn header(v: &ViewCtx<'_>, page: SettingsPage, cx: &mut Context<RootView>) -> impl IntoElement {
+    let theme = v.theme;
+    let form = v.settings_form;
+    let saving = v.save.is_saving();
+    let dirty = form.is_dirty(cx);
+    let restorable = form.differs_from_defaults(page, cx);
+    h_flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
+        .px(px(28.))
+        .h(px(60.))
+        .border_b_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .text_size(px(16.))
+                .text_color(theme.muted_strong)
+                .child("Settings"),
+        )
+        .child(div().text_size(px(16.)).text_color(theme.muted).child("/"))
+        .child(
+            div()
+                .text_size(px(16.))
+                .text_color(theme.bright_white)
+                .child(page.label()),
+        )
+        .child(div().flex_1())
+        .when(page.edits_defaults(), |this| {
+            this.child(
+                Button::new("settings-restore")
+                    .ghost()
+                    .small()
+                    .icon(IconName::RotateCw)
+                    .label("Restore defaults")
+                    .disabled(!restorable || saving)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.settings_form.restore_defaults(page, window, cx);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("settings-save")
+                    .primary()
+                    .small()
+                    .label(if dirty { "Save changes" } else { "Saved" })
+                    .loading(saving)
+                    .disabled(!dirty || saving)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.submit_settings_form(window, cx);
+                        cx.notify();
+                    })),
+            )
+        })
+        .child(
+            Button::new("settings-close")
+                .ghost()
+                .small()
+                .icon(IconName::Close)
+                .tooltip("Close settings")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_settings(window, cx);
+                })),
+        )
+}
+
+fn page_body(
+    v: &ViewCtx<'_>,
+    page: SettingsPage,
+    query: &str,
+    cx: &mut Context<RootView>,
+) -> Vec<AnyElement> {
+    let theme = v.theme;
+    page.matching(query)
+        .into_iter()
+        .map(|section| {
+            v_flex()
+                .gap_3()
+                .child(
+                    div()
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.bright_white)
+                        .child(section.heading),
+                )
+                .child(
+                    v_flex()
+                        .rounded(px(14.))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.surface)
+                        .overflow_hidden()
+                        .children(section.rows.into_iter().enumerate().map(|(index, row)| {
+                            h_flex()
+                                .gap_6()
+                                .items_center()
+                                .justify_between()
+                                .px(px(20.))
+                                .py(px(16.))
+                                .when(index > 0, |this| {
+                                    this.border_t_1().border_color(theme.border)
+                                })
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(14.))
+                                                .text_color(theme.bright_white)
+                                                .child(row.title),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .text_color(theme.muted_strong)
+                                                .child(row.description),
+                                        ),
+                                )
+                                .child(div().flex_none().child(control(v, row.control, cx)))
+                        })),
+                )
+                .into_any_element()
+        })
+        .collect()
+}
+
+fn value_text(theme: Theme, text: impl Into<SharedString>) -> AnyElement {
+    div()
+        .max_w(px(320.))
+        .truncate()
+        .text_size(px(13.))
+        .text_color(theme.foreground)
+        .child(text.into())
+        .into_any_element()
+}
+
+fn field(input: &gpui::Entity<gpui_component::input::InputState>, width: f32) -> AnyElement {
+    div()
+        .w(px(width))
+        .child(Input::new(input))
+        .into_any_element()
+}
+
+fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> AnyElement {
+    let theme = v.theme;
+    let form = v.settings_form;
+    match control {
+        Control::Username => value_text(theme, v.user.username.clone()),
+        Control::Role => value_text(theme, user_role(v.user)),
+        Control::ChangePassword => Button::new("settings-change-password")
+            .secondary()
+            .small()
+            .label("Change password")
+            .on_click(cx.listener(|this, _, window, cx| this.open_password_change(window, cx)))
+            .into_any_element(),
+        Control::SignOut => Button::new("settings-sign-out")
+            .danger()
+            .ghost()
+            .small()
+            .label("Sign out")
+            .on_click(cx.listener(|this, _, window, cx| this.sign_out(window, cx)))
+            .into_any_element(),
+        Control::Currency => field(&form.currency, 120.),
+        Control::ExchangeRate => field(&form.rate, 120.),
+        Control::Markup => field(&form.margin, 120.),
+        Control::QuotePrefix => field(&form.quote_prefix, 160.),
+        Control::Gct => field(&form.tax_rate, 120.),
+        Control::ValidityDays => field(&form.validity_days, 120.),
+        Control::NotesTemplate => field(&form.notes_template, 280.),
+        Control::Shortcut(index) => {
+            let keys = SHORTCUTS[index].keys;
+            match Keystroke::parse(keys) {
+                Ok(stroke) => Kbd::new(stroke).into_any_element(),
+                Err(_) => value_text(theme, keys),
+            }
+        }
+        Control::Version => value_text(theme, env!("CARGO_PKG_VERSION")),
+        Control::DataFile => value_text(
+            theme,
+            v.db_path
+                .map_or_else(|| "Not open".to_owned(), |path| path.display().to_string()),
+        ),
+    }
+}

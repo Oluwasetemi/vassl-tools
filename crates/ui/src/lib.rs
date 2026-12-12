@@ -7,6 +7,7 @@ mod components;
 mod forms;
 mod search;
 mod session_view;
+mod settings_pages;
 mod theme;
 mod views;
 mod workspace;
@@ -47,6 +48,7 @@ pub struct RootView {
     state: AppState,
     theme: Theme,
     db: Option<DbExecutor>,
+    db_path: Option<std::path::PathBuf>,
     startup_error: Option<String>,
     legacy_import: Option<LegacyImport>,
     session: Option<AuthUser>,
@@ -75,9 +77,14 @@ pub struct RootView {
 
 impl RootView {
     pub fn new(startup: Startup, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (db, startup_error, legacy_import) = match startup {
-            Ok((db, report)) => (Some(db), None, Some(report.legacy_import)),
-            Err(err) => (None, Some(format!("{err:#}")), None),
+        let (db, db_path, startup_error, legacy_import) = match startup {
+            Ok((db, report)) => (
+                Some(db),
+                Some(report.path),
+                None,
+                Some(report.legacy_import),
+            ),
+            Err(err) => (None, None, Some(format!("{err:#}")), None),
         };
         let line_item_form = LineItemForm::new(window, cx);
         let subscriptions = vec![cx.subscribe_in(
@@ -90,6 +97,7 @@ impl RootView {
             state: AppState::new(),
             theme: Theme::groknight(),
             db,
+            db_path,
             startup_error,
             legacy_import,
             session: None,
@@ -376,6 +384,11 @@ impl RootView {
         self.open_section(section, window, cx);
     }
 
+    pub(crate) fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let back = self.state.before_settings;
+        self.open_section(back, window, cx);
+    }
+
     /// Switches to `section`. The audit log grows with every save elsewhere, so it is re-read
     /// each time it is opened.
     pub(crate) fn open_section(
@@ -450,12 +463,19 @@ impl Render for RootView {
             audit_filter: &audit_filter,
             audit_filter_input: &self.audit_filter,
             settings_form: &self.settings_form,
+            db_path: self.db_path.as_deref(),
             save: self.save,
             compact: window.viewport_size().width < px(1180.),
         };
         let save = self.save;
-        let main = views::main_content(&view, section, cx);
-        let sidebar = views::sidebar(theme, &self.state, &user, cx);
+        // Settings takes over the whole window, with its own navigation, like a preferences sheet.
+        let in_settings = section == Section::Settings;
+        let main = if in_settings {
+            views::settings_screen(&view, cx)
+        } else {
+            views::main_content(&view, section, cx).into_any_element()
+        };
+        let sidebar = (!in_settings).then(|| views::sidebar(theme, &self.state, &user, cx));
 
         let mut overlays = Vec::new();
         if self.supplier_form.state.open {
@@ -523,7 +543,7 @@ impl Render for RootView {
                     .flex()
                     .size_full()
                     .bg(theme.main_bg)
-                    .child(sidebar)
+                    .children(sidebar)
                     .child(main)
                     .children(overlays)
                     .when_some(
