@@ -40,6 +40,11 @@ fn status_choices() -> Vec<Choice<ProjectStatus>> {
 }
 
 impl ProjectForm {
+    /// The field that takes the keyboard when the form opens.
+    pub(crate) fn first_field(&self) -> &Entity<InputState> {
+        &self.name
+    }
+
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
         Self {
             state: FormState::default(),

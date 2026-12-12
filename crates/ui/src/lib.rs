@@ -56,6 +56,8 @@ pub struct RootView {
     startup_error: Option<String>,
     legacy_import: Option<LegacyImport>,
     session: Option<AuthUser>,
+    /// The form that last took keyboard focus, so a newly opened form gets it once.
+    focused_form: Option<OpenForm>,
     auth: AuthForm,
     data: Workspace,
     selection: Selection,
@@ -139,6 +141,7 @@ impl RootView {
             startup_error,
             legacy_import,
             session: None,
+            focused_form: None,
             auth: AuthForm::new(window, cx),
             data: Workspace::default(),
             selection: Selection::default(),
@@ -418,6 +421,36 @@ impl RootView {
         .find_map(|(form, state)| state.open.then_some(form))
     }
 
+    /// Moves the keyboard into a form when it opens, and back to the workspace when it closes,
+    /// so Tab, typing, Escape and Enter work without a click first.
+    fn sync_form_focus(&mut self, window: &mut Window) {
+        let top = self.top_form();
+        if top == self.focused_form {
+            return;
+        }
+        self.focused_form = top;
+        let field = top.and_then(|form| self.first_field(form)).cloned();
+        let root = self.focus_handle.clone();
+        window.on_next_frame(move |window, cx| match field {
+            Some(field) => field.update(cx, |input, cx| input.focus(window, cx)),
+            None => root.focus(window, cx),
+        });
+    }
+
+    fn first_field(&self, form: OpenForm) -> Option<&Entity<InputState>> {
+        Some(match form {
+            OpenForm::Restore => return None,
+            OpenForm::LineItem => self.line_item_form.first_field(),
+            OpenForm::User => self.user_form.first_field(),
+            OpenForm::Project => self.project_form.first_field(),
+            OpenForm::Quotation => self.quotation_form.first_field(),
+            OpenForm::Price => self.price_form.first_field(),
+            OpenForm::Stock => self.stock_form.first_field(),
+            OpenForm::Product => self.product_form.first_field(),
+            OpenForm::Supplier => self.supplier_form.first_field(),
+        })
+    }
+
     /// Escape: closes search or the top form without saving.
     fn dismiss_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.open {
@@ -604,6 +637,7 @@ impl Render for RootView {
         };
         let sidebar = (!in_settings).then(|| views::sidebar(&view, &self.state, window, cx));
 
+        self.sync_form_focus(window);
         let mut overlays = Vec::new();
         if self.supplier_form.state.open {
             overlays.push(self.supplier_form.render(theme, save, cx));
