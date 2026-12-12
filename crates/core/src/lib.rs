@@ -10,7 +10,7 @@ pub mod settings;
 pub mod supplier;
 pub mod validate;
 
-pub use audit::{AuditEntry, FieldChange};
+pub use audit::{record_kind, tables_with_kind_matching, AuditEntry, FieldChange};
 pub use auth::{AccountStatus, AuthUser, Permission, Permissions};
 pub use import::{ImportRow, ImportSummary};
 pub use price_entry::{duty_cost, selling_price, NewPriceEntry, PriceEntry, PriceEntryError};

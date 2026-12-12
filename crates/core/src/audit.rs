@@ -32,23 +32,18 @@ const NOISE: [&str; 3] = ["updated_at", "password_hash", "id"];
 impl AuditEntry {
     /// A readable name for the kind of record changed, such as "Price" for `price_book_entries`.
     pub fn record_kind(&self) -> &str {
-        match self.table_name.as_str() {
-            "products" => "Product",
-            "suppliers" => "Supplier",
-            "price_book_entries" => "Price",
-            "quotations" => "Quotation",
-            "quotation_items" => "Quotation line",
-            "projects" => "Project",
-            "stock_entries" => "Stock movement",
-            "users" => "User",
-            "settings" => "Setting",
-            other => other,
-        }
+        record_kind(&self.table_name)
+    }
+
+    /// The action in lower case. The previous app wrote `CREATE` and `DELETE`; this app writes
+    /// `create` and `delete`, and both must count and look the same.
+    pub fn action_key(&self) -> String {
+        self.action.to_ascii_lowercase()
     }
 
     /// The action as a past-tense verb, such as "Updated".
     pub fn action_label(&self) -> String {
-        match self.action.as_str() {
+        match self.action_key().as_str() {
             "create" => "Created".into(),
             "update" => "Updated".into(),
             "delete" => "Deleted".into(),
@@ -102,12 +97,44 @@ impl AuditEntry {
                 self.changed_by.as_str(),
                 self.table_name.as_str(),
                 self.record_kind(),
-                self.action.as_str(),
+                self.action_key().as_str(),
             ]
             .iter()
             .any(|text| text.to_lowercase().contains(&query))
             || self.record_id.to_string() == query.trim_start_matches('#')
     }
+}
+
+/// Tables the audit log records, with the name people know each by.
+const RECORD_KINDS: [(&str, &str); 9] = [
+    ("products", "Product"),
+    ("suppliers", "Supplier"),
+    ("price_book_entries", "Price"),
+    ("quotations", "Quotation"),
+    ("quotation_items", "Quotation line"),
+    ("projects", "Project"),
+    ("stock_entries", "Stock movement"),
+    ("users", "User"),
+    ("settings", "Setting"),
+];
+
+/// What a table's rows are called, such as "Stock movement" for `stock_entries`.
+pub fn record_kind(table_name: &str) -> &str {
+    RECORD_KINDS
+        .iter()
+        .find(|(table, _)| *table == table_name)
+        .map_or(table_name, |(_, kind)| kind)
+}
+
+/// Tables whose record kind contains `query` (case ignored), so "stock movement" finds
+/// `stock_entries` when searching the database.
+pub fn tables_with_kind_matching(query: &str) -> Vec<&'static str> {
+    let query = query.trim().to_lowercase();
+    RECORD_KINDS
+        .iter()
+        .filter(|(_, kind)| !query.is_empty() && kind.to_lowercase().contains(&query))
+        .map(|(table, _)| *table)
+        .collect()
 }
 
 fn sentence_case(text: &str) -> String {
@@ -194,6 +221,15 @@ mod tests {
         assert_eq!(audit.action_label(), "Archive all");
         audit.table_name = "price_book_entries".into();
         assert_eq!(audit.record_kind(), "Price");
+    }
+
+    #[test]
+    fn legacy_uppercase_actions_read_like_new_ones() {
+        let legacy = entry("CREATE", None, None);
+        assert_eq!(legacy.action_key(), "create");
+        assert_eq!(legacy.action_label(), "Created");
+        assert_eq!(tables_with_kind_matching("stock move"), ["stock_entries"]);
+        assert!(tables_with_kind_matching(" ").is_empty());
     }
 
     #[test]

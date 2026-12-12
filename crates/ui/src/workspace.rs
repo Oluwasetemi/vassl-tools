@@ -12,7 +12,7 @@ use vassl_tools_core::{
 use vassl_tools_data::{
     latest_audit, list_audit, list_price_entries, list_products, list_projects,
     list_quotation_items, list_quotations, list_stock_entries_for_product, list_suppliers,
-    list_users, load_app_settings, stock_on_hand, AUDIT_PAGE,
+    list_users, load_app_settings, stock_on_hand, AuditPage,
 };
 
 use crate::{
@@ -43,8 +43,10 @@ pub(crate) struct Workspace {
     pub stock_history: Collection<StockEntry>,
     pub stock_history_for: Option<i64>,
     pub latest_audit: Option<AuditEntry>,
-    /// The audit trail, newest first; loaded for administrators only.
+    /// The newest audit entries matching the filter, newest first; loaded for administrators only.
     pub audit: Collection<AuditEntry>,
+    /// Totals over every entry the audit filter matches, loaded or not.
+    pub audit_totals: AuditPage,
     /// Every account; loaded for administrators only.
     pub users: Collection<AuthUser>,
     /// The current price of each product, worked out once per price list and day.
@@ -337,13 +339,25 @@ impl RootView {
                 {
                     return;
                 }
+                // The database filters and counts, so history older than one page stays findable.
+                let filter = self.audit_filter.read(cx).value().to_string();
+                let limit = self
+                    .table_limits
+                    .get(&Section::AuditLog)
+                    .copied()
+                    .unwrap_or(crate::views::TABLE_PAGE);
                 self.data.audit.start_loading();
                 self.run_db(
                     window,
                     cx,
-                    |conn| list_audit(conn, AUDIT_PAGE),
+                    move |conn| list_audit(conn, &filter, limit),
                     |this, result, _, _| {
-                        this.data.audit.finish(result);
+                        let entries = result.map(|mut page| {
+                            let entries = std::mem::take(&mut page.entries);
+                            this.data.audit_totals = page;
+                            entries
+                        });
+                        this.data.audit.finish(entries);
                         keep_selection(
                             &mut this.selection.audit,
                             &this.data.audit.items,

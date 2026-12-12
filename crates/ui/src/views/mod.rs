@@ -9,6 +9,7 @@ mod sidebar;
 mod tables;
 
 pub(crate) use sidebar::render as sidebar;
+pub(crate) use tables::TABLE_PAGE;
 
 use gpui::{
     div, prelude::*, px, AnyElement, ClickEvent, Context, FontWeight, SharedString, Window,

@@ -22,8 +22,10 @@ pub use theme::Theme;
 use anyhow::{anyhow, Result};
 use gpui::{div, prelude::*, px, Context, Entity, FocusHandle, FontWeight, Subscription, Window};
 use gpui_component::{
-    h_flex, input::InputState, notification::Notification, v_flex, FocusTrapElement as _, Icon,
-    IconName, Root as ComponentRoot, WindowExt as _,
+    h_flex,
+    input::{InputEvent, InputState},
+    notification::Notification,
+    v_flex, FocusTrapElement as _, Icon, IconName, Root as ComponentRoot, WindowExt as _,
 };
 use vassl_tools_core::AuthUser;
 use vassl_tools_data::{
@@ -183,6 +185,18 @@ impl RootView {
                 Err(err) => this.startup_error = Some(format!("{err:#}")),
             },
         );
+        // The audit log is filtered in the database, so a new filter means a new first page.
+        let audit_filter = view.audit_filter.clone();
+        view._subscriptions.push(cx.subscribe_in(
+            &audit_filter,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.table_limits.remove(&Section::AuditLog);
+                    this.reload_section(Section::AuditLog, window, cx);
+                }
+            },
+        ));
         view.schedule_update_check(window, cx);
         view
     }

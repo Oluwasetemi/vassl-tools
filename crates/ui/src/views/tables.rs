@@ -228,6 +228,8 @@ fn empty_table(v: &ViewCtx<'_>, section: Section, cx: &mut Context<RootView>) ->
 pub(super) struct RecordTable {
     pub headers: [&'static str; 3],
     pub rows: Vec<RecordRow>,
+    /// How many rows exist in all, when the database returned only a page of them.
+    pub total: Option<usize>,
 }
 
 pub(super) struct RecordRow {
@@ -246,8 +248,11 @@ fn record_table(
     limit: usize,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
-    let (shown, hidden) = visible_rows(table.rows.len(), limit);
+    let (shown, mut hidden) = visible_rows(table.rows.len(), limit);
     table.rows.truncate(shown);
+    if let Some(total) = table.total {
+        hidden = total.saturating_sub(shown);
+    }
     let head = |title: &'static str| {
         TableHead::new()
             .bg(theme.surface)
@@ -343,9 +348,13 @@ fn record_table(
                             .small()
                             .ghost()
                             .label(format!("Show {} more", hidden.min(TABLE_PAGE)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 *this.table_limits.entry(section).or_insert(TABLE_PAGE) +=
                                     TABLE_PAGE;
+                                // The audit log loads one page at a time from the database.
+                                if section == Section::AuditLog {
+                                    this.reload_section(section, window, cx);
+                                }
                                 cx.notify();
                             })),
                     ),
@@ -388,6 +397,7 @@ fn inventory_table(v: &ViewCtx<'_>) -> RecordTable {
     RecordTable {
         headers: ["Product", "On hand", "Stock"],
         rows,
+        total: None,
     }
 }
 
@@ -431,6 +441,7 @@ fn price_table(v: &ViewCtx<'_>) -> RecordTable {
     RecordTable {
         headers: ["Product", "Selling price", "Price"],
         rows,
+        total: None,
     }
 }
 
@@ -462,6 +473,7 @@ fn quotation_table(v: &ViewCtx<'_>) -> RecordTable {
     RecordTable {
         headers: ["Quotation", "Date", "Status"],
         rows,
+        total: None,
     }
 }
 
@@ -490,6 +502,7 @@ fn project_table(v: &ViewCtx<'_>) -> RecordTable {
     RecordTable {
         headers: ["Project", "Quotations", "Status"],
         rows,
+        total: None,
     }
 }
 
@@ -545,6 +558,7 @@ fn supplier_table(v: &ViewCtx<'_>) -> RecordTable {
     RecordTable {
         headers: ["Supplier", "Phone", "Linked"],
         rows,
+        total: None,
     }
 }
 
