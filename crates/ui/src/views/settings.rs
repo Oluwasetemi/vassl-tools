@@ -149,7 +149,7 @@ fn header(v: &ViewCtx<'_>, page: SettingsPage, cx: &mut Context<RootView>) -> im
     let theme = v.theme;
     let form = v.settings_form;
     let saving = v.save.is_saving();
-    let dirty = form.is_dirty(cx);
+    let dirty = form.is_dirty(page, cx);
     let restorable = form.differs_from_defaults(page, cx);
     h_flex()
         .flex_none()

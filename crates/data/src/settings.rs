@@ -5,7 +5,7 @@ use vassl_tools_core::Permission;
 
 use crate::{audit::log_audit, get_setting, session, set_setting, write};
 
-pub use vassl_tools_core::AppSettings;
+pub use vassl_tools_core::{AppSettings, SettingsGroup};
 
 pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
     let defaults = AppSettings::default();
@@ -29,6 +29,10 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
 
 /// Saves workspace defaults and records an audit entry. The exchange rate, GCT and quotation
 /// defaults shape every future quotation, so only administrators may change them.
+///
+/// # Errors
+///
+/// Fails when the user is not an administrator, a value is invalid, or the write fails.
 pub fn save_app_settings(conn: &Connection, settings: &AppSettings) -> Result<()> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Admin])?;
@@ -37,6 +41,31 @@ pub fn save_app_settings(conn: &Connection, settings: &AppSettings) -> Result<()
         save_all(conn, settings)?;
         log_audit(conn, "settings", 0, "update", Some(&old), Some(settings))?;
         Ok(())
+    })
+}
+
+/// Saves only `group`'s fields from `draft`, checking only those; the other saved defaults are
+/// left as they are. Returns the defaults as now saved.
+///
+/// # Errors
+///
+/// Fails when the user is not an administrator, one of the group's values is invalid, or the
+/// write fails.
+pub fn save_settings_group(
+    conn: &Connection,
+    group: SettingsGroup,
+    draft: &AppSettings,
+) -> Result<AppSettings> {
+    write(conn, |conn| {
+        session::require(conn, &[Permission::Admin])?;
+        draft.validate_group(group)?;
+        let old = load_app_settings(conn)?;
+        let new = old.with_group(group, draft);
+        if new != old {
+            save_all(conn, &new)?;
+            log_audit(conn, "settings", 0, "update", Some(&old), Some(&new))?;
+        }
+        Ok(new)
     })
 }
 
@@ -90,6 +119,23 @@ mod tests {
             )
             .unwrap();
         assert_eq!(audited, 1);
+    }
+
+    #[test]
+    fn a_page_saves_only_its_own_fields() {
+        let conn = signed_in_conn();
+        let mut draft = load_app_settings(&conn).unwrap();
+        // Unfinished on the Price book page, and not saved with Quotations.
+        draft.pricebook_usd_to_jmd_rate = "not yet".into();
+        draft.quotations_tax_rate = "16".into();
+        let saved = save_settings_group(&conn, SettingsGroup::Quotations, &draft).unwrap();
+        assert_eq!(saved.quotations_tax_rate, "16");
+        assert_eq!(
+            saved.pricebook_usd_to_jmd_rate,
+            AppSettings::default().pricebook_usd_to_jmd_rate
+        );
+        assert!(save_settings_group(&conn, SettingsGroup::PriceBook, &draft).is_err());
+        assert_eq!(load_app_settings(&conn).unwrap(), saved);
     }
 
     #[test]

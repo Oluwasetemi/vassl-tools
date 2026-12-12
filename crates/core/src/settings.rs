@@ -30,7 +30,46 @@ impl Default for AppSettings {
     }
 }
 
+/// The Settings pages that edit shared defaults. Each saves only its own fields, so a half-typed
+/// value on one page never blocks, or slips in with, a save on another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsGroup {
+    PriceBook,
+    Quotations,
+}
+
 impl AppSettings {
+    /// `self` with `group`'s fields taken from `from`; every other field is kept.
+    #[must_use]
+    pub fn with_group(&self, group: SettingsGroup, from: &AppSettings) -> AppSettings {
+        let mut merged = self.clone();
+        match group {
+            SettingsGroup::PriceBook => {
+                merged.pricebook_currency = from.pricebook_currency.clone();
+                merged.pricebook_usd_to_jmd_rate = from.pricebook_usd_to_jmd_rate.clone();
+                merged.pricebook_default_margin = from.pricebook_default_margin.clone();
+            }
+            SettingsGroup::Quotations => {
+                merged.quotations_prefix = from.quotations_prefix.clone();
+                merged.quotations_tax_rate = from.quotations_tax_rate.clone();
+                merged.quotations_notes_template = from.quotations_notes_template.clone();
+                merged.quotations_validity_days = from.quotations_validity_days.clone();
+            }
+        }
+        merged
+    }
+
+    /// Whether `group`'s fields are the same in both.
+    pub fn group_eq(&self, group: SettingsGroup, other: &AppSettings) -> bool {
+        self.with_group(group, other) == *self
+    }
+
+    /// Checks only `group`'s fields.
+    pub fn validate_group(&self, group: SettingsGroup) -> Result<(), InputError> {
+        // Validate a copy whose other fields are the built-in defaults, which always pass.
+        AppSettings::default().with_group(group, self).validate()
+    }
+
     /// Checks every default the way the forms that use them would.
     pub fn validate(&self) -> Result<(), InputError> {
         let number = |text: &str| text.trim().parse::<f64>().ok().filter(|v| v.is_finite());
@@ -71,6 +110,27 @@ impl AppSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_group_is_checked_and_merged_without_the_other() {
+        let draft = AppSettings {
+            pricebook_usd_to_jmd_rate: "abc".into(),
+            quotations_tax_rate: "16".into(),
+            ..AppSettings::default()
+        };
+        assert!(draft.validate_group(SettingsGroup::PriceBook).is_err());
+        assert_eq!(draft.validate_group(SettingsGroup::Quotations), Ok(()));
+
+        let saved = AppSettings::default();
+        let merged = saved.with_group(SettingsGroup::Quotations, &draft);
+        assert_eq!(merged.quotations_tax_rate, "16");
+        assert_eq!(
+            merged.pricebook_usd_to_jmd_rate,
+            saved.pricebook_usd_to_jmd_rate
+        );
+        assert!(merged.group_eq(SettingsGroup::PriceBook, &saved));
+        assert!(!merged.group_eq(SettingsGroup::Quotations, &saved));
+    }
 
     #[test]
     fn defaults_are_valid() {
