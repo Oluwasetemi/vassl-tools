@@ -23,7 +23,8 @@
       Comments="Inventory, pricing, suppliers and quotations."
       Manufacturer="Video Access Security Solutions Ltd."/>
 
-    <!-- Pre-releases share a Windows file version; allow reinstalling over the same one. -->
+    <!-- Each release, pre-releases included, has its own ordered version (see build.rs), so an
+         older build cannot replace a newer one. Reinstalling the same build is allowed. -->
     <MajorUpgrade
       DowngradeErrorMessage="A newer version of VASSL Tools is already installed."
       AllowSameVersionUpgrades="yes"/>
