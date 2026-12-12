@@ -160,6 +160,11 @@ pub fn install(
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"))
     {
+        ensure!(
+            archive.is_file(),
+            "The downloaded installer is missing: {}",
+            archive.display()
+        );
         run_windows_installer(archive, running_exe)?;
         return Ok(Installed::HandedOff);
     }
@@ -190,24 +195,44 @@ pub fn install(
     restart.map(Installed::Restart)
 }
 
-/// The command line that installs `msi` with a progress bar and no questions, then starts
-/// `exe` again if the install succeeded. It runs through `cmd /C` and first waits a few seconds
-/// so this process has quit and released its files.
+/// PowerShell helper that waits for the running app PID to exit, runs `msiexec` quietly,
+/// deletes the downloaded `.msi` on success (0 or 3010 reboot-required), and restarts the app.
+/// Paths and PID travel through environment variables so special characters or `%VAR%` sequences
+/// in Windows paths are never re-interpreted by a shell.
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-fn windows_installer_command(msi: &Path, exe: &Path) -> String {
-    format!(
-        "/C ping -n 4 127.0.0.1 >nul & msiexec /i \"{}\" /passive /norestart && start \"\" \"{}\"",
-        msi.display(),
-        exe.display()
-    )
+const WINDOWS_INSTALLER_SCRIPT: &str = "\
+$pidVal = [int]$env:VASSL_UPDATE_PID; \
+if ($pidVal -gt 0) { Wait-Process -Id $pidVal -Timeout 30 -ErrorAction SilentlyContinue }; \
+$msi = $env:VASSL_UPDATE_MSI; \
+$exe = $env:VASSL_UPDATE_EXE; \
+$p = Start-Process -FilePath 'msiexec.exe' -ArgumentList ('/i \"' + $msi + '\" /passive /norestart') -Wait -PassThru; \
+if ($p -and ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010)) { \
+    Remove-Item -LiteralPath $msi -Force -ErrorAction SilentlyContinue; \
+    if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe } \
+}";
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_installer_command(msi: &Path, exe: &Path, pid: u32) -> std::process::Command {
+    let mut cmd = std::process::Command::new("powershell.exe");
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        WINDOWS_INSTALLER_SCRIPT,
+    ])
+    .env("VASSL_UPDATE_PID", pid.to_string())
+    .env("VASSL_UPDATE_MSI", msi)
+    .env("VASSL_UPDATE_EXE", exe);
+    cmd
 }
 
 #[cfg(target_os = "windows")]
 fn run_windows_installer(msi: &Path, running_exe: &Path) -> Result<()> {
     use std::os::windows::process::CommandExt as _;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    std::process::Command::new("cmd")
-        .raw_arg(windows_installer_command(msi, running_exe))
+    windows_installer_command(msi, running_exe, std::process::id())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .context("Could not start Windows Installer")?;
@@ -492,14 +517,63 @@ mod tests {
 
     #[test]
     fn windows_installer_command_installs_quietly_then_restarts() {
-        let command = windows_installer_command(
-            Path::new(r"C:\Users\Ana\AppData\Local\VASSL\updates\0.2.0\VASSL-windows-x86_64.msi"),
-            Path::new(r"C:\Program Files\VASSL Tools\vassl-tools.exe"),
+        let msi = Path::new(
+            r"C:\Users\Ana %TEMP% & Co\AppData\Local\VASSL\updates\0.2.0\VASSL-windows-x86_64.msi",
+        );
+        let exe = Path::new(r"C:\Program Files\VASSL Tools\vassl-tools.exe");
+        let cmd = windows_installer_command(msi, exe, 4242);
+        assert_eq!(cmd.get_program(), "powershell.exe");
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                WINDOWS_INSTALLER_SCRIPT,
+            ]
+        );
+        assert!(WINDOWS_INSTALLER_SCRIPT.contains("Wait-Process"));
+        assert!(WINDOWS_INSTALLER_SCRIPT.contains("msiexec.exe"));
+        assert!(WINDOWS_INSTALLER_SCRIPT.contains("3010"));
+        assert!(WINDOWS_INSTALLER_SCRIPT.contains("Remove-Item"));
+        let envs: std::collections::HashMap<_, _> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_os_string(), v?.to_os_string())))
+            .collect();
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("VASSL_UPDATE_PID"))
+                .map(|v| v.as_os_str()),
+            Some(std::ffi::OsStr::new("4242"))
         );
         assert_eq!(
-            command,
-            r#"/C ping -n 4 127.0.0.1 >nul & msiexec /i "C:\Users\Ana\AppData\Local\VASSL\updates\0.2.0\VASSL-windows-x86_64.msi" /passive /norestart && start "" "C:\Program Files\VASSL Tools\vassl-tools.exe""#
+            envs.get(std::ffi::OsStr::new("VASSL_UPDATE_MSI"))
+                .map(|v| v.as_os_str()),
+            Some(msi.as_os_str())
         );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("VASSL_UPDATE_EXE"))
+                .map(|v| v.as_os_str()),
+            Some(exe.as_os_str())
+        );
+    }
+
+    #[test]
+    fn install_rejects_missing_msi() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.msi");
+        let err = install(
+            &missing,
+            &dir.path().join("vassl-tools.exe"),
+            &Version::new(0, 2, 0),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("missing"), "{err:#}");
     }
 
     #[cfg(not(target_os = "windows"))]

@@ -3,9 +3,13 @@
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     // Fail the build early, on every platform, if the scheme ever stops ordering releases.
-    debug_assert!(windows_version("0.2.0-beta.3") > windows_version("0.2.0-beta.2"));
-    debug_assert!(windows_version("0.2.0") > windows_version("0.2.0-rc.1"));
-    debug_assert!(windows_version("0.2.1-alpha.1") > windows_version("0.2.0"));
+    assert!(windows_version("0.2.0-beta.3") > windows_version("0.2.0-beta.2"));
+    assert!(windows_version("0.2.0") > windows_version("0.2.0-rc.1"));
+    assert!(windows_version("0.2.1-alpha.1") > windows_version("0.2.0"));
+    assert_eq!(
+        windows_version("0.2.0+build.1"),
+        windows_version("0.2.0")
+    );
     #[cfg(windows)]
     windows_resources();
 }
@@ -19,6 +23,7 @@ fn main() {
 /// (the MSI limit is 65535).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn windows_version(version: &str) -> (u64, u64, u64) {
+    let version = version.split_once('+').map_or(version, |(core, _)| core);
     let (release, pre) = version.split_once('-').unwrap_or((version, ""));
     let mut parts = release
         .split('.')
