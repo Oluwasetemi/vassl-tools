@@ -26,6 +26,7 @@ use crate::{
     app::{AppState, Section},
     forms::user_role,
     nav::{self, BadgeTone, NavBadge, SidebarGroup},
+    settings_pages::SettingsPage,
     theme::Theme,
     updates::{UpdateAction, UpdateStatus},
     RootView,
@@ -630,8 +631,12 @@ fn footer(
         .p(px(10.))
         .border_t_1()
         .border_color(theme.border)
-        .when(!collapsed, |this| {
-            this.children(update_card(theme, v.updates, cx))
+        .map(|this| {
+            if collapsed {
+                this.children(update_dot(theme, v.updates, cx))
+            } else {
+                this.children(update_card(theme, v.updates, cx))
+            }
         })
         .child(account_menu(v, collapsed, root.clone()))
         .when(!collapsed, |this| this.child(version_line(v, cx)))
@@ -704,6 +709,45 @@ fn update_card(
                         this.run_update_action(action, window, cx);
                     }))
             })),
+    )
+}
+
+/// The collapsed rail's stand-in for [`update_card`]: an icon button that runs the same action
+/// (download, or restart into the update), with the details in its tooltip.
+fn update_dot(
+    theme: Theme,
+    status: &UpdateStatus,
+    cx: &mut Context<RootView>,
+) -> Option<impl IntoElement> {
+    let tooltip = match status {
+        UpdateStatus::Available(update) => format!("Update available: version {}", update.version),
+        UpdateStatus::Downloading { update, percent } => {
+            format!("Downloading version {} · {percent}%", update.version)
+        }
+        UpdateStatus::Ready(download) => format!("Restart to use version {}", download.version),
+        _ => return None,
+    };
+    let action = status.action();
+    Some(
+        h_flex().justify_center().child(
+            Button::new("sidebar-update-dot")
+                .ghost()
+                .small()
+                .icon(
+                    Icon::new(IconName::ArrowDown)
+                        .size(px(14.))
+                        .text_color(theme.accent),
+                )
+                .tooltip(tooltip)
+                .on_click(cx.listener(move |this, _, window, cx| match action {
+                    Some((_, action)) => this.run_update_action(action, window, cx),
+                    // Mid-download there is nothing to press; show the progress in Settings.
+                    None => {
+                        this.settings_form.page = SettingsPage::About;
+                        this.show(Section::Settings, window, cx);
+                    }
+                })),
+        ),
     )
 }
 

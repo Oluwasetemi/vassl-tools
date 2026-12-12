@@ -17,7 +17,9 @@ const QUOTATION_COLUMNS: &str = "id, project_id, reference_number, status, notes
 const ITEM_COLUMNS: &str = "id, quotation_id, product_id, description, quantity, unit, \
      unit_price_usd, discount_percent, total_usd";
 
+/// Needs the Quotations permission (see the crate's read policy).
 pub fn list_quotations(conn: &Connection) -> Result<Vec<Quotation>> {
+    session::require(conn, &[Permission::Quotations])?;
     let mut stmt = conn.prepare(&format!(
         "SELECT {QUOTATION_COLUMNS} FROM quotations ORDER BY updated_at DESC, id DESC"
     ))?;
@@ -150,8 +152,25 @@ pub fn get_quotation(conn: &Connection, id: i64) -> Result<Quotation> {
 ///
 /// Numbers continue from the highest one in use this year, so deleting a quotation never makes
 /// the next proposal collide with one that still exists.
+/// The business keeps Jamaica time, UTC−5 all year (no daylight saving). Quote numbers follow
+/// its calendar, not UTC (which turns the year at 7 pm on 31 December) nor whatever time zone a
+/// particular computer is set to.
+const BUSINESS_UTC_OFFSET_SECS: i32 = -5 * 3600;
+
+/// The business's calendar year at `now`.
+fn business_year(now: chrono::DateTime<chrono::Utc>) -> i32 {
+    use chrono::Datelike as _;
+    let offset = chrono::FixedOffset::east_opt(BUSINESS_UTC_OFFSET_SECS).expect("valid offset");
+    now.with_timezone(&offset).year()
+}
+
+/// The next free quotation number for this business year, such as `VASSL-2026-0042`.
+///
+/// # Errors
+///
+/// Fails when the database cannot be read or the year's sequence is exhausted.
 pub fn next_quotation_reference(conn: &Connection) -> Result<String> {
-    let year = chrono::Utc::now().format("%Y").to_string();
+    let year = business_year(chrono::Utc::now());
     let prefix_setting = crate::get_setting(conn, "quotations.prefix")?
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "VASSL".into());
@@ -404,7 +423,9 @@ pub fn delete_quotation_item(conn: &Connection, id: i64) -> Result<()> {
     })
 }
 
+/// Needs the Quotations permission (see the crate's read policy).
 pub fn list_quotation_items(conn: &Connection, quotation_id: i64) -> Result<Vec<QuotationItem>> {
+    session::require(conn, &[Permission::Quotations])?;
     let mut stmt = conn.prepare(&format!(
         "SELECT {ITEM_COLUMNS} FROM quotation_items WHERE quotation_id = ?1 ORDER BY id"
     ))?;
@@ -514,12 +535,48 @@ mod tests {
     }
 
     #[test]
+    fn quote_numbers_turn_the_year_at_midnight_in_jamaica_not_utc() {
+        let at = |text: &str| text.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+        // 8 pm on 31 December in Kingston is already 1 January in UTC.
+        assert_eq!(business_year(at("2027-01-01T01:00:00Z")), 2026);
+        assert_eq!(business_year(at("2027-01-01T05:00:00Z")), 2027);
+    }
+
+    #[test]
     fn next_quotation_reference_checks_u32_overflow() {
         let conn = signed_in();
-        let year = chrono::Utc::now().format("%Y");
+        let year = business_year(chrono::Utc::now());
         create_quotation(&conn, quote(&conn, format!("VASSL-{year}-{}", u32::MAX))).unwrap();
         let err = next_quotation_reference(&conn).unwrap_err();
         assert!(err.to_string().contains("overflowed"), "{err:#}");
+    }
+
+    #[test]
+    fn reading_quotations_needs_the_quotations_permission() {
+        let conn = signed_in();
+        crate::create_user(
+            &conn,
+            &crate::NewUser {
+                username: "storekeeper".into(),
+                password: "password1".into(),
+                is_admin: false,
+                permissions: vassl_tools_core::Permissions {
+                    inventory: true,
+                    ..Default::default()
+                },
+            },
+        )
+        .unwrap();
+        crate::sign_out(&conn).unwrap();
+        crate::sign_in(&conn, "storekeeper", "password1")
+            .unwrap()
+            .unwrap();
+        crate::change_own_password(&conn, "password1", "storekeep1").unwrap();
+        // Lookup lists stay readable; quotations do not.
+        assert!(crate::list_products(&conn).is_ok());
+        assert!(list_quotations(&conn).is_err());
+        crate::sign_out(&conn).unwrap();
+        assert!(crate::list_products(&conn).is_err());
     }
 
     #[test]
@@ -575,7 +632,7 @@ mod tests {
     fn reference_prefix_is_matched_literally() {
         let conn = signed_in();
         set_setting(&conn, "quotations.prefix", "Q_").unwrap();
-        let year = chrono::Utc::now().format("%Y");
+        let year = business_year(chrono::Utc::now());
         // `QX-…` would match `Q_-…` under LIKE.
         create_quotation(&conn, quote(&conn, format!("QX-{year}-0042"))).unwrap();
         assert_eq!(

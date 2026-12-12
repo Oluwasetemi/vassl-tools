@@ -423,9 +423,16 @@ pub(crate) fn rollback_restore(db_path: &Path, kept: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The restored file is read before anyone signs in to it, so read it directly.
+    fn first_sku(conn: &Connection) -> String {
+        conn.query_row("SELECT sku FROM products ORDER BY id LIMIT 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    }
     use crate::{
-        create_project, create_quotation, delete_quotation, list_products, open_connection,
-        sign_in, test_support,
+        create_project, create_quotation, delete_quotation, open_connection, sign_in, test_support,
     };
     use vassl_tools_core::{NewProject, NewQuotation, QuotationStatus};
 
@@ -451,7 +458,7 @@ mod tests {
         assert!(!staged_restore_path(&db_path).exists());
         let restored = open_connection(&db_path).unwrap();
         sign_in(&restored, "admin", "secret123").unwrap().unwrap();
-        assert_eq!(list_products(&restored).unwrap()[0].sku, "CAM-1");
+        assert_eq!(first_sku(&restored), "CAM-1");
 
         assert_eq!(apply_staged_restore(&db_path).unwrap(), None);
     }
@@ -500,7 +507,7 @@ mod tests {
         let old = open_connection(&kept_now).unwrap();
         sign_in(&old, "other", "secret123").unwrap().unwrap();
         let restored = open_connection(&db_path).unwrap();
-        assert_eq!(list_products(&restored).unwrap()[0].sku, "CAM-1");
+        assert_eq!(first_sku(&restored), "CAM-1");
     }
 
     #[test]
@@ -517,7 +524,7 @@ mod tests {
         assert_eq!(apply_staged_restore(&db_path).unwrap(), None);
         assert!(!restore_journal_path(&db_path).exists());
         let restored = open_connection(&db_path).unwrap();
-        assert_eq!(list_products(&restored).unwrap()[0].sku, "CAM-1");
+        assert_eq!(first_sku(&restored), "CAM-1");
     }
 
     #[test]
@@ -702,6 +709,9 @@ mod tests {
 
         apply_staged_restore(&db_path).unwrap().unwrap();
         let restored = open_connection(&db_path).unwrap();
-        assert_eq!(crate::list_quotations(&restored).unwrap().len(), 1);
+        let quotations: i64 = restored
+            .query_row("SELECT COUNT(*) FROM quotations", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(quotations, 1);
     }
 }

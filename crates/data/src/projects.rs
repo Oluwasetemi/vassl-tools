@@ -8,7 +8,9 @@ const PROJECT_COLUMNS: &str = "id, name, client_name, client_address, client_att
      description, status, created_at, date_started, date_completed, technicians, client_contact, \
      vassl_contact, signedoff_date";
 
+/// A lookup list: any signed-in user may read it (see the crate's read policy).
 pub fn list_projects(conn: &Connection) -> Result<Vec<Project>> {
+    session::require(conn, &[])?;
     let mut stmt = conn.prepare(&format!(
         "SELECT {PROJECT_COLUMNS} FROM projects ORDER BY name COLLATE NOCASE"
     ))?;

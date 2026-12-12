@@ -113,10 +113,12 @@ fn format_quantity(value: f64) -> String {
     }
 }
 
+/// A lookup list: any signed-in user may read it (see the crate's read policy).
 pub fn list_stock_entries_for_product(
     conn: &Connection,
     product_id: i64,
 ) -> Result<Vec<StockEntry>> {
+    session::require(conn, &[])?;
     let mut stmt = conn.prepare(&format!(
         "SELECT {STOCK_COLUMNS} FROM stock_entries WHERE product_id = ?1 \
          ORDER BY acquired_at DESC, id DESC"
@@ -136,7 +138,9 @@ pub fn current_stock_for_product(conn: &Connection, product_id: i64) -> Result<f
 }
 
 /// Stock on hand for every product that has any movement, keyed by product id.
+/// A lookup list: any signed-in user may read it (see the crate's read policy).
 pub fn stock_on_hand(conn: &Connection) -> Result<HashMap<i64, f64>> {
+    session::require(conn, &[])?;
     let mut stmt =
         conn.prepare("SELECT product_id, SUM(quantity) FROM stock_entries GROUP BY product_id")?;
     let totals = stmt

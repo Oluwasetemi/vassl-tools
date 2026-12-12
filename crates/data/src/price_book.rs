@@ -5,7 +5,9 @@ use vassl_tools_core::{duty_cost, selling_price, NewPriceEntry, Permission, Pric
 
 use crate::{audit::log_audit, session, write};
 
+/// A lookup list: any signed-in user may read it (see the crate's read policy).
 pub fn list_price_entries(conn: &Connection) -> Result<Vec<PriceEntry>> {
+    session::require(conn, &[])?;
     let mut stmt = conn.prepare(
         "SELECT id, product_id, quantity, cost_price_usd, duty_cost_usd, markup_percent, \
          selling_price_usd, effective_date, notes, currency FROM price_book_entries \
@@ -20,7 +22,9 @@ pub fn list_price_entries(conn: &Connection) -> Result<Vec<PriceEntry>> {
 }
 
 /// The entry in force for each product: the latest effective date, then the latest entry.
+/// A lookup list: any signed-in user may read it (see the crate's read policy).
 pub fn latest_price_entries(conn: &Connection) -> Result<Vec<PriceEntry>> {
+    session::require(conn, &[])?;
     let mut stmt = conn.prepare(
         "SELECT id, product_id, quantity, cost_price_usd, duty_cost_usd, markup_percent, \
          selling_price_usd, effective_date, notes, currency FROM ( \
@@ -35,10 +39,12 @@ pub fn latest_price_entries(conn: &Connection) -> Result<Vec<PriceEntry>> {
     Ok(rows)
 }
 
+/// A lookup list: any signed-in user may read it (see the crate's read policy).
 pub fn list_price_entries_for_product(
     conn: &Connection,
     product_id: i64,
 ) -> Result<Vec<PriceEntry>> {
+    session::require(conn, &[])?;
     let mut stmt = conn.prepare(
         "SELECT id, product_id, quantity, cost_price_usd, duty_cost_usd, markup_percent, \
          selling_price_usd, effective_date, notes, currency FROM price_book_entries \

@@ -98,6 +98,15 @@ impl Workspace {
     }
 
     /// Products at or below their restock threshold, lowest cover first.
+    /// How many products need restocking, without sorting them (the sidebar badge).
+    pub fn restock_count(&self) -> usize {
+        self.products
+            .items
+            .iter()
+            .filter(|product| self.stock_level(product).needs_restock())
+            .count()
+    }
+
     pub fn restock_alerts(&self) -> Vec<&Product> {
         let mut alerts = self
             .products
@@ -285,6 +294,14 @@ impl RootView {
     }
 
     pub(crate) fn reload_quotations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The data layer refuses quotations to users who may not open them.
+        if !self
+            .session
+            .as_ref()
+            .is_some_and(|user| user.can(vassl_tools_core::Permission::Quotations))
+        {
+            return;
+        }
         self.data.quotations.start_loading();
         self.run_db(
             window,

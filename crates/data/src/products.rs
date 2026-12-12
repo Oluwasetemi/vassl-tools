@@ -5,7 +5,9 @@ use vassl_tools_core::{NewProduct, Permission, Product};
 
 use crate::{audit::log_audit, session, unique_violation, write};
 
+/// A lookup list: any signed-in user may read it (see the crate's read policy).
 pub fn list_products(conn: &Connection) -> Result<Vec<Product>> {
+    session::require(conn, &[])?;
     let mut stmt = conn.prepare(&format!(
         "SELECT {PRODUCT_COLUMNS} FROM products ORDER BY name COLLATE NOCASE"
     ))?;

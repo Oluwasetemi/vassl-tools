@@ -543,14 +543,14 @@ mod tests {
 
         let target = dir.path().join("vassl.db");
         let (db, _) = DbExecutor::open_with_import(&target, Some(legacy)).unwrap();
-        let quotations = block_on(db.submit(|conn| list_quotations(conn))).unwrap();
-        let rate_for = |id: i64| {
-            quotations
-                .iter()
-                .find(|quote| quote.id == id)
-                .unwrap()
-                .exchange_rate_jmd
-        };
+        // Nobody is signed in to the imported file yet, so read the rates directly.
+        let rates: std::collections::HashMap<i64, f64> = block_on(db.submit(|conn| {
+            let mut stmt = conn.prepare("SELECT id, exchange_rate_jmd FROM quotations")?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        }))
+        .unwrap();
+        let rate_for = |id: i64| rates[&id];
         assert!((rate_for(5) - 158.25).abs() < 1e-6);
         assert!((rate_for(10) - 158.25).abs() < 1e-6);
         assert!((rate_for(11) - 158.25).abs() < 1e-6);

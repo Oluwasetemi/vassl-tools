@@ -1,3 +1,17 @@
+//! Persistence for VASSL Tools: one SQLite file, reached through a single worker thread.
+//!
+//! # Who may read what
+//!
+//! Every write checks the signed-in user's permission for that module. Reads follow two rules:
+//!
+//! - **Lookup lists** — products, suppliers, projects, prices and stock on hand — are open to
+//!   any signed-in user whose password is current. Other modules need them: a quotation line
+//!   picks a product and its price, a stock movement names a project.
+//! - **Module records** are read only with that module's permission: quotations and their lines
+//!   need Quotations; the audit log and the user list need Admin.
+//!
+//! Nothing can be read while signed out.
+
 pub mod audit;
 pub mod auth;
 pub mod backup;
@@ -215,8 +229,20 @@ impl DbExecutor {
     {
         let (tx, rx) = oneshot::channel();
         let job: Job = Box::new(move |conn: &mut Connection| {
+            // A bug that panics fails only this job: its open transaction is rolled back, the
+            // caller is told, and the worker carries on with the next job.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(conn)))
+                .unwrap_or_else(|_| {
+                    if !conn.is_autocommit() {
+                        conn.execute_batch("ROLLBACK").ok();
+                    }
+                    Err(anyhow!(
+                        "That action failed unexpectedly and nothing was saved. \
+                         Details are in the log (Settings › About › Show logs)."
+                    ))
+                });
             // The caller may have stopped waiting (for example the view closed); that is fine.
-            tx.send(f(conn)).ok();
+            tx.send(result).ok();
         });
         // If the worker is gone the job (and its sender) is dropped, which resolves the task
         // with "the database worker stopped".
@@ -351,6 +377,20 @@ mod tests {
             get_setting(conn, "theme")
         });
         assert_eq!(block_on(task).unwrap().as_deref(), Some("dark"));
+    }
+
+    #[test]
+    fn a_panicking_job_fails_alone_and_the_worker_keeps_going() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = DbExecutor::open(dir.path().join("vassl.db")).unwrap();
+        let panicked = db.submit(|conn| -> Result<()> {
+            conn.execute_batch("BEGIN; INSERT INTO settings (key, value) VALUES ('x', 'y');")?;
+            panic!("a bug in a job");
+        });
+        let err = block_on(panicked).unwrap_err();
+        assert!(err.to_string().contains("nothing was saved"), "{err}");
+        let after = db.submit(|conn| get_setting(conn, "x"));
+        assert_eq!(block_on(after).unwrap(), None);
     }
 
     #[test]

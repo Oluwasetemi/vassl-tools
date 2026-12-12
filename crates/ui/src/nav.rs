@@ -101,7 +101,7 @@ pub fn badge(section: Section, data: &Workspace) -> Option<NavBadge> {
             "active projects",
         ),
         Section::Inventory => (
-            data.restock_alerts().len(),
+            data.restock_count(),
             BadgeTone::Warning,
             "products to restock",
         ),

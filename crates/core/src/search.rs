@@ -80,10 +80,11 @@ pub fn search(query: &str, sources: SearchSources<'_>) -> Vec<SearchHit> {
         return Vec::new();
     }
 
+    // Rank first and build the display strings only for records that match.
     let mut hits: Vec<(Rank, SearchHit)> = Vec::new();
-    let mut push = |fields: &[&str], hit: SearchHit| {
+    let mut push = |fields: &[&str], hit: &dyn Fn() -> SearchHit| {
         if let Some(rank) = rank(&query, fields) {
-            hits.push((rank, hit));
+            hits.push((rank, hit()));
         }
     };
 
@@ -95,7 +96,7 @@ pub fn search(query: &str, sources: SearchSources<'_>) -> Vec<SearchHit> {
                 product.model_number.as_deref().unwrap_or_default(),
                 product.part_number.as_deref().unwrap_or_default(),
             ],
-            SearchHit {
+            &|| SearchHit {
                 target: SearchTarget::Product(product.id),
                 label: product.name.clone(),
                 detail: product.sku.clone(),
@@ -109,7 +110,7 @@ pub fn search(query: &str, sources: SearchSources<'_>) -> Vec<SearchHit> {
                 supplier.email.as_deref().unwrap_or_default(),
                 supplier.contact_person.as_deref().unwrap_or_default(),
             ],
-            SearchHit {
+            &|| SearchHit {
                 target: SearchTarget::Supplier(supplier.id),
                 label: supplier.name.clone(),
                 detail: supplier
@@ -121,31 +122,29 @@ pub fn search(query: &str, sources: SearchSources<'_>) -> Vec<SearchHit> {
         );
     }
     for project in sources.projects {
-        push(
-            &[&project.name, &project.client_name],
-            SearchHit {
-                target: SearchTarget::Project(project.id),
-                label: project.name.clone(),
-                detail: project.client_name.clone(),
-            },
-        );
+        push(&[&project.name, &project.client_name], &|| SearchHit {
+            target: SearchTarget::Project(project.id),
+            label: project.name.clone(),
+            detail: project.client_name.clone(),
+        });
     }
+    // Each quotation looks up its project; index them once instead of scanning per quotation.
+    let projects_by_id: std::collections::HashMap<i64, &Project> = if sources.quotations.is_empty()
+    {
+        std::collections::HashMap::new()
+    } else {
+        sources.projects.iter().map(|p| (p.id, p)).collect()
+    };
     for quotation in sources.quotations {
-        let project = sources
-            .projects
-            .iter()
-            .find(|project| project.id == quotation.project_id);
+        let project = projects_by_id.get(&quotation.project_id).copied();
         let client = project.map_or("", |project| project.client_name.as_str());
-        push(
-            &[&quotation.reference_number, client],
-            SearchHit {
-                target: SearchTarget::Quotation(quotation.id),
-                label: quotation.reference_number.clone(),
-                detail: project.map_or_else(String::new, |project| {
-                    format!("{} · {}", project.name, project.client_name)
-                }),
-            },
-        );
+        push(&[&quotation.reference_number, client], &|| SearchHit {
+            target: SearchTarget::Quotation(quotation.id),
+            label: quotation.reference_number.clone(),
+            detail: project.map_or_else(String::new, |project| {
+                format!("{} · {}", project.name, project.client_name)
+            }),
+        });
     }
 
     // A stable sort keeps the kind and source order within each rank.

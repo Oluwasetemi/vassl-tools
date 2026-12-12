@@ -5,7 +5,9 @@ use vassl_tools_core::{NewSupplier, Permission, Supplier};
 
 use crate::{audit::log_audit, session, write};
 
+/// A lookup list: any signed-in user may read it (see the crate's read policy).
 pub fn list_suppliers(conn: &Connection) -> Result<Vec<Supplier>> {
+    session::require(conn, &[])?;
     let mut stmt = conn.prepare(
         "SELECT id, name, contact_person, email, phone, address, notes, created_at \
          FROM suppliers ORDER BY name COLLATE NOCASE",
