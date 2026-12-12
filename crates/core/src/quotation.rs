@@ -30,13 +30,45 @@ pub struct NewQuotation {
     pub validity_days: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum QuotationStatus {
     Draft,
     Sent,
     Accepted,
     Rejected,
+}
+
+impl QuotationStatus {
+    pub const ALL: [Self; 4] = [Self::Draft, Self::Sent, Self::Accepted, Self::Rejected];
+
+    /// The value stored in the database.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Sent => "sent",
+            Self::Accepted => "accepted",
+            Self::Rejected => "rejected",
+        }
+    }
+
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|status| status.slug() == slug)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Draft => "Draft",
+            Self::Sent => "Sent",
+            Self::Accepted => "Accepted",
+            Self::Rejected => "Rejected",
+        }
+    }
+
+    /// Accepted quotations have taken their products out of stock.
+    pub fn holds_stock(self) -> bool {
+        self == Self::Accepted
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,26 +93,263 @@ pub struct NewQuotationItem {
     pub unit: Option<String>,
     pub unit_price_usd: f64,
     pub discount_percent: f64,
-    pub total_usd: f64,
 }
 
-#[derive(Debug, Clone)]
-pub struct QuotationExtras {
-    pub exchange_rate_jmd: f64,
-    pub discount_percent: f64,
-    pub gct_percent: f64,
-    pub validity_days: i64,
-    pub quotation_date: Option<String>,
+impl NewQuotationItem {
+    /// The line total in US dollars, after the line discount.
+    pub fn total_usd(&self) -> f64 {
+        line_total(self.quantity, self.unit_price_usd, self.discount_percent)
+    }
 }
 
-impl Default for QuotationExtras {
-    fn default() -> Self {
-        Self {
-            exchange_rate_jmd: 156.0,
-            discount_percent: 0.0,
-            gct_percent: 15.0,
-            validity_days: 30,
-            quotation_date: None,
+/// Rounds to whole cents.
+pub fn round_cents(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+/// `quantity × unit price`, less the line discount, rounded to cents.
+pub fn line_total(quantity: f64, unit_price_usd: f64, discount_percent: f64) -> f64 {
+    let discount = discount_percent.clamp(0.0, 100.0);
+    round_cents(quantity * unit_price_usd * (1.0 - discount / 100.0))
+}
+
+/// Why a line item was refused.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LineItemError {
+    #[error("Enter a description.")]
+    MissingDescription,
+    #[error("Quantity must be a number greater than 0.")]
+    InvalidQuantity,
+    #[error("Unit price must be a number of 0 or more.")]
+    InvalidPrice,
+    #[error("Discount must be a percentage from 0 to 100.")]
+    InvalidDiscount,
+}
+
+/// A line item as typed into the form, before it is checked.
+#[derive(Debug, Clone, Default)]
+pub struct LineItemInput<'a> {
+    pub product_id: Option<i64>,
+    pub description: &'a str,
+    pub quantity: &'a str,
+    pub unit: &'a str,
+    pub unit_price_usd: &'a str,
+    pub discount_percent: &'a str,
+}
+
+impl LineItemInput<'_> {
+    pub fn validate(&self, quotation_id: i64) -> Result<NewQuotationItem, LineItemError> {
+        let description = self.description.trim();
+        if description.is_empty() {
+            return Err(LineItemError::MissingDescription);
         }
+        let quantity = parse_number(self.quantity)
+            .filter(|value| *value > 0.0)
+            .ok_or(LineItemError::InvalidQuantity)?;
+        let unit_price_usd = parse_number(self.unit_price_usd)
+            .filter(|value| *value >= 0.0)
+            .ok_or(LineItemError::InvalidPrice)?;
+        let discount_percent = if self.discount_percent.trim().is_empty() {
+            0.0
+        } else {
+            parse_number(self.discount_percent)
+                .filter(|value| (0.0..=100.0).contains(value))
+                .ok_or(LineItemError::InvalidDiscount)?
+        };
+        let unit = self.unit.trim();
+        Ok(NewQuotationItem {
+            quotation_id,
+            product_id: self.product_id,
+            description: description.to_owned(),
+            quantity,
+            unit: (!unit.is_empty()).then(|| unit.to_owned()),
+            unit_price_usd,
+            discount_percent,
+        })
+    }
+}
+
+fn parse_number(text: &str) -> Option<f64> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+}
+
+/// Share of the grand total due when the order is placed.
+pub const DEPOSIT_SHARE: f64 = 0.5;
+
+/// The money breakdown printed at the foot of a quotation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuotationTotals {
+    pub subtotal_usd: f64,
+    pub discount_percent: f64,
+    pub discount_usd: f64,
+    pub net_usd: f64,
+    pub gct_percent: f64,
+    pub gct_usd: f64,
+    pub grand_total_usd: f64,
+    pub exchange_rate_jmd: f64,
+    pub grand_total_jmd: f64,
+    pub deposit_jmd: f64,
+    pub balance_jmd: f64,
+}
+
+impl QuotationTotals {
+    /// Totals for `items` under the quotation's discount, GCT and exchange rate.
+    pub fn compute(quotation: &Quotation, items: &[QuotationItem]) -> Self {
+        let subtotal_usd = round_cents(items.iter().map(|item| item.total_usd).sum());
+        let discount_percent = quotation.discount_percent.clamp(0.0, 100.0);
+        let discount_usd = round_cents(subtotal_usd * discount_percent / 100.0);
+        let net_usd = round_cents(subtotal_usd - discount_usd);
+        let gct_percent = quotation.gct_percent.max(0.0);
+        let gct_usd = round_cents(net_usd * gct_percent / 100.0);
+        let grand_total_usd = round_cents(net_usd + gct_usd);
+        let exchange_rate_jmd = quotation.exchange_rate_jmd.max(0.0);
+        let grand_total_jmd = round_cents(grand_total_usd * exchange_rate_jmd);
+        let deposit_jmd = round_cents(grand_total_jmd * DEPOSIT_SHARE);
+        Self {
+            subtotal_usd,
+            discount_percent,
+            discount_usd,
+            net_usd,
+            gct_percent,
+            gct_usd,
+            grand_total_usd,
+            exchange_rate_jmd,
+            grand_total_jmd,
+            deposit_jmd,
+            balance_jmd: round_cents(grand_total_jmd - deposit_jmd),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quotation(discount_percent: f64, gct_percent: f64, rate: f64) -> Quotation {
+        Quotation {
+            id: 1,
+            project_id: 1,
+            reference_number: "Q-1".into(),
+            status: QuotationStatus::Draft,
+            notes: None,
+            quotation_date: None,
+            exchange_rate_jmd: rate,
+            discount_percent,
+            gct_percent,
+            validity_days: 30,
+            created_by: "admin".into(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    fn item(total_usd: f64) -> QuotationItem {
+        QuotationItem {
+            id: 0,
+            quotation_id: 1,
+            product_id: None,
+            description: "Camera".into(),
+            quantity: 1.0,
+            unit: None,
+            unit_price_usd: total_usd,
+            discount_percent: 0.0,
+            total_usd,
+        }
+    }
+
+    #[test]
+    fn totals_apply_discount_then_gct_then_rate() {
+        let totals =
+            QuotationTotals::compute(&quotation(10.0, 15.0, 150.0), &[item(100.0), item(50.0)]);
+        assert_eq!(totals.subtotal_usd, 150.0);
+        assert_eq!(totals.discount_usd, 15.0);
+        assert_eq!(totals.net_usd, 135.0);
+        assert_eq!(totals.gct_usd, 20.25);
+        assert_eq!(totals.grand_total_usd, 155.25);
+        assert_eq!(totals.grand_total_jmd, 23_287.5);
+        assert_eq!(totals.deposit_jmd, 11_643.75);
+        assert_eq!(totals.balance_jmd, 11_643.75);
+    }
+
+    #[test]
+    fn empty_quotation_totals_zero() {
+        let totals = QuotationTotals::compute(&quotation(0.0, 15.0, 157.5), &[]);
+        assert_eq!(totals.grand_total_usd, 0.0);
+        assert_eq!(totals.balance_jmd, 0.0);
+    }
+
+    #[test]
+    fn line_total_applies_line_discount_and_rounds() {
+        assert_eq!(line_total(4.0, 25.0, 0.0), 100.0);
+        assert_eq!(line_total(4.0, 25.0, 10.0), 90.0);
+        assert_eq!(line_total(3.0, 0.333, 0.0), 1.0);
+        assert_eq!(line_total(1.0, 10.0, 150.0), 0.0);
+    }
+
+    #[test]
+    fn line_item_input_is_validated() {
+        let ok = LineItemInput {
+            description: " Dome camera ",
+            quantity: "2",
+            unit: "pcs",
+            unit_price_usd: "45.50",
+            ..Default::default()
+        };
+        let item = ok.validate(7).unwrap();
+        assert_eq!(item.description, "Dome camera");
+        assert_eq!(item.quotation_id, 7);
+        assert_eq!(item.total_usd(), 91.0);
+
+        let cases = [
+            (
+                LineItemInput {
+                    description: "",
+                    ..ok.clone()
+                },
+                LineItemError::MissingDescription,
+            ),
+            (
+                LineItemInput {
+                    quantity: "0",
+                    ..ok.clone()
+                },
+                LineItemError::InvalidQuantity,
+            ),
+            (
+                LineItemInput {
+                    quantity: "x",
+                    ..ok.clone()
+                },
+                LineItemError::InvalidQuantity,
+            ),
+            (
+                LineItemInput {
+                    unit_price_usd: "-1",
+                    ..ok.clone()
+                },
+                LineItemError::InvalidPrice,
+            ),
+            (
+                LineItemInput {
+                    discount_percent: "101",
+                    ..ok.clone()
+                },
+                LineItemError::InvalidDiscount,
+            ),
+        ];
+        for (input, expected) in cases {
+            assert_eq!(input.validate(7).unwrap_err(), expected);
+        }
+    }
+
+    #[test]
+    fn status_slugs_round_trip() {
+        for status in QuotationStatus::ALL {
+            assert_eq!(QuotationStatus::from_slug(status.slug()), Some(status));
+        }
+        assert_eq!(QuotationStatus::from_slug("bogus"), None);
     }
 }

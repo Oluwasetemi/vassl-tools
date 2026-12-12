@@ -6,11 +6,14 @@ pub mod quotation;
 pub mod supplier;
 
 pub use auth::{AccountStatus, AuthUser, Permission, Permissions};
-pub use price_entry::{selling_price, NewPriceEntry, PriceEntry, PriceEntryError};
-pub use product::{AcquisitionType, NewProduct, NewStockEntry, Product, StockEntry};
-pub use project::{NewProject, Project, ProjectStatus};
+pub use price_entry::{duty_cost, selling_price, NewPriceEntry, PriceEntry, PriceEntryError};
+pub use product::{
+    derive_sku, AcquisitionType, NewProduct, NewStockEntry, Product, StockEntry, StockLevel,
+};
+pub use project::{NewProject, Project, ProjectError, ProjectStatus};
 pub use quotation::{
-    NewQuotation, NewQuotationItem, Quotation, QuotationExtras, QuotationItem, QuotationStatus,
+    line_total, round_cents, LineItemError, LineItemInput, NewQuotation, NewQuotationItem,
+    Quotation, QuotationItem, QuotationStatus, QuotationTotals, DEPOSIT_SHARE,
 };
 pub use supplier::{NewSupplier, Supplier};
 

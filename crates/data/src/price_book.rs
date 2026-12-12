@@ -1,6 +1,6 @@
 use anyhow::Result;
 use rusqlite::{params, Connection};
-use vassl_tools_core::{selling_price, NewPriceEntry, Permission, PriceEntry};
+use vassl_tools_core::{duty_cost, selling_price, NewPriceEntry, Permission, PriceEntry};
 
 use crate::{audit::log_audit, session, write};
 
@@ -18,20 +18,20 @@ pub fn list_price_entries(conn: &Connection) -> Result<Vec<PriceEntry>> {
     }
 }
 
+/// The entry in force for each product: the latest effective date, then the latest entry.
 pub fn latest_price_entries(conn: &Connection) -> Result<Vec<PriceEntry>> {
     let mut stmt = conn.prepare(
-        "SELECT p.id, p.product_id, p.quantity, p.cost_price_usd, p.duty_cost_usd, p.markup_percent, \
-         p.selling_price_usd, p.effective_date, p.notes, p.currency \
-         FROM price_book_entries p \
-         JOIN (SELECT product_id, MAX(id) AS id FROM price_book_entries GROUP BY product_id) latest \
-         ON latest.id = p.id ORDER BY p.effective_date DESC, p.id DESC",
+        "SELECT id, product_id, quantity, cost_price_usd, duty_cost_usd, markup_percent, \
+         selling_price_usd, effective_date, notes, currency FROM ( \
+           SELECT *, ROW_NUMBER() OVER ( \
+             PARTITION BY product_id ORDER BY effective_date DESC, id DESC) AS rank \
+           FROM price_book_entries) \
+         WHERE rank = 1 ORDER BY effective_date DESC, id DESC",
     )?;
-    {
-        let rows = stmt
-            .query_map([], price_entry_from_row)?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows)
-    }
+    let rows = stmt
+        .query_map([], price_entry_from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 pub fn list_price_entries_for_product(
@@ -51,14 +51,23 @@ pub fn list_price_entries_for_product(
     }
 }
 
+/// Duty for `entry`, worked out from its product's duty rate as it is now.
+fn product_duty(conn: &Connection, entry: &NewPriceEntry) -> Result<f64> {
+    let duty_percent: f64 = conn
+        .query_row(
+            "SELECT duty_percent FROM products WHERE id = ?1",
+            [entry.product_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| anyhow::anyhow!("Choose a product for this price."))?;
+    Ok(duty_cost(entry.cost_price_usd, duty_percent))
+}
+
 pub fn create_price_entry(conn: &Connection, entry: NewPriceEntry) -> Result<PriceEntry> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Pricebook])?;
-        let selling = selling_price(
-            entry.cost_price_usd,
-            entry.duty_cost_usd,
-            entry.markup_percent,
-        )?;
+        let duty = product_duty(conn, &entry)?;
+        let selling = selling_price(entry.cost_price_usd, duty, entry.markup_percent)?;
         conn.execute(
             "INSERT INTO price_book_entries (product_id, quantity, cost_price_usd, duty_cost_usd, \
              markup_percent, selling_price_usd, effective_date, notes, currency) \
@@ -67,7 +76,7 @@ pub fn create_price_entry(conn: &Connection, entry: NewPriceEntry) -> Result<Pri
                 entry.product_id,
                 entry.quantity,
                 entry.cost_price_usd,
-                entry.duty_cost_usd,
+                duty,
                 entry.markup_percent,
                 selling,
                 entry.effective_date,
@@ -93,11 +102,8 @@ pub fn update_price_entry(conn: &Connection, id: i64, entry: NewPriceEntry) -> R
     write(conn, |conn| {
         session::require(conn, &[Permission::Pricebook, Permission::PriceEdit])?;
         let old = get_price_entry(conn, id)?;
-        let selling = selling_price(
-            entry.cost_price_usd,
-            entry.duty_cost_usd,
-            entry.markup_percent,
-        )?;
+        let duty = product_duty(conn, &entry)?;
+        let selling = selling_price(entry.cost_price_usd, duty, entry.markup_percent)?;
         conn.execute(
             "UPDATE price_book_entries SET product_id = ?1, cost_price_usd = ?2, duty_cost_usd = ?3, \
              markup_percent = ?4, selling_price_usd = ?5, effective_date = ?6, notes = ?7, currency = ?8, quantity = ?9 \
@@ -105,7 +111,7 @@ pub fn update_price_entry(conn: &Connection, id: i64, entry: NewPriceEntry) -> R
             params![
                 entry.product_id,
                 entry.cost_price_usd,
-                entry.duty_cost_usd,
+                duty,
                 entry.markup_percent,
                 selling,
                 entry.effective_date,
@@ -167,4 +173,29 @@ fn price_entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PriceEntry>
         notes: row.get(8)?,
         currency: row.get(9)?,
     })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{product, signed_in_conn};
+
+    #[test]
+    fn latest_price_is_by_effective_date_not_insertion_order() {
+        let conn = signed_in_conn();
+        let id = product(&conn, "CAM-1").id;
+        let entry = |date: &str, cost| NewPriceEntry {
+            product_id: id,
+            quantity: 1.0,
+            cost_price_usd: cost,
+            markup_percent: 30.0,
+            effective_date: date.into(),
+            notes: None,
+            currency: "USD".into(),
+        };
+        create_price_entry(&conn, entry("2026-03-01", 20.0)).unwrap();
+        create_price_entry(&conn, entry("2026-01-01", 10.0)).unwrap();
+        let latest = latest_price_entries(&conn).unwrap();
+        assert_eq!(latest.len(), 1);
+        assert_eq!(latest[0].effective_date, "2026-03-01");
+    }
 }

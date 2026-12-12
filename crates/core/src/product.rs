@@ -70,3 +70,104 @@ pub struct NewStockEntry {
     pub invoice_ref: Option<String>,
     pub notes: Option<String>,
 }
+
+/// How a product's stock on hand compares with its minimum level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StockLevel {
+    /// No minimum is set, so there is nothing to warn about.
+    Untracked,
+    Healthy,
+    /// Within 20% above the minimum.
+    Low,
+    /// At or below the minimum.
+    Critical,
+}
+
+impl StockLevel {
+    /// Headroom above the minimum before stock counts as low.
+    const LOW_MARGIN: f64 = 1.2;
+
+    pub fn from_levels(on_hand: f64, minimum: f64) -> Self {
+        if minimum <= 0.0 {
+            Self::Untracked
+        } else if on_hand <= minimum {
+            Self::Critical
+        } else if on_hand <= minimum * Self::LOW_MARGIN {
+            Self::Low
+        } else {
+            Self::Healthy
+        }
+    }
+
+    pub fn needs_restock(self) -> bool {
+        matches!(self, Self::Low | Self::Critical)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Untracked => "No minimum",
+            Self::Healthy => "In stock",
+            Self::Low => "Low",
+            Self::Critical => "Restock",
+        }
+    }
+}
+
+/// Proposes a SKU when none is typed: `PART-MODEL`, the part number, or the first letters of
+/// the first three words of the description (or name).
+pub fn derive_sku(name: &str, description: &str, model: &str, part: &str) -> String {
+    let (model, part) = (model.trim(), part.trim());
+    if !part.is_empty() && !model.is_empty() && part != model {
+        return format!("{part}-{model}");
+    }
+    if !part.is_empty() {
+        return part.to_owned();
+    }
+    let source = if description.trim().is_empty() {
+        name
+    } else {
+        description
+    };
+    let slug = source
+        .split_whitespace()
+        .take(3)
+        .map(|word| word.chars().take(4).collect::<String>().to_uppercase())
+        .collect::<Vec<_>>()
+        .join("-");
+    if slug.is_empty() {
+        "PRODUCT".into()
+    } else {
+        slug
+    }
+}
+
+impl Product {
+    pub fn stock_level(&self, on_hand: f64) -> StockLevel {
+        StockLevel::from_levels(on_hand, self.min_stock_level)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn derive_sku_prefers_part_and_model() {
+        assert_eq!(derive_sku("Dome", "", "M1", "P9"), "P9-M1");
+        assert_eq!(derive_sku("Dome", "", "", "P9"), "P9");
+        assert_eq!(derive_sku("ip dome camera kit", "", "", ""), "IP-DOME-CAME");
+        assert_eq!(derive_sku("x", "outdoor bullet", "", ""), "OUTD-BULL");
+        assert_eq!(derive_sku("  ", "", "", ""), "PRODUCT");
+    }
+
+    #[test]
+    fn stock_level_thresholds() {
+        assert_eq!(StockLevel::from_levels(5.0, 0.0), StockLevel::Untracked);
+        assert_eq!(StockLevel::from_levels(10.0, 10.0), StockLevel::Critical);
+        assert_eq!(StockLevel::from_levels(-2.0, 10.0), StockLevel::Critical);
+        assert_eq!(StockLevel::from_levels(12.0, 10.0), StockLevel::Low);
+        assert_eq!(StockLevel::from_levels(12.5, 10.0), StockLevel::Healthy);
+        assert!(StockLevel::Low.needs_restock());
+        assert!(!StockLevel::Untracked.needs_restock());
+    }
+}

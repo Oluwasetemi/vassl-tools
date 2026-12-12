@@ -1,0 +1,359 @@
+//! Modal forms. Each form owns its inputs and its open/editing/error state; the `impl RootView`
+//! block next to it opens, fills and submits it.
+
+mod line_item;
+mod price;
+mod product;
+mod project;
+mod quotation;
+mod settings;
+mod stock;
+mod supplier;
+
+pub(crate) use line_item::LineItemForm;
+pub(crate) use price::PriceForm;
+pub(crate) use product::ProductForm;
+pub(crate) use project::ProjectForm;
+pub(crate) use quotation::QuotationForm;
+pub(crate) use settings::{role as user_role, SettingsForm};
+pub(crate) use stock::{StockDirection, StockForm};
+pub(crate) use supplier::SupplierForm;
+
+use gpui::{
+    div, prelude::*, px, relative, AnyElement, App, ClickEvent, Context, Entity, FontWeight,
+    SharedString, Window,
+};
+use gpui_component::{
+    button::{Button, ButtonVariants},
+    h_flex,
+    input::InputState,
+    scroll::ScrollableElement as _,
+    searchable_list::{SearchableListItem, SearchableVec},
+    select::SelectState,
+    tag::Tag,
+    v_flex, Disableable as _,
+};
+
+use crate::{theme::Theme, RootView};
+
+/// Whether a form save is waiting on the database.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum SaveState {
+    #[default]
+    Idle,
+    Saving,
+}
+
+impl SaveState {
+    pub fn is_saving(self) -> bool {
+        self == Self::Saving
+    }
+}
+
+/// Open/editing/error state shared by every form.
+#[derive(Debug, Default)]
+pub(crate) struct FormState {
+    pub open: bool,
+    /// The record being edited, or `None` when creating one.
+    pub editing: Option<i64>,
+    pub error: Option<String>,
+}
+
+impl FormState {
+    pub fn open_new(&mut self) {
+        self.open = true;
+        self.editing = None;
+        self.error = None;
+    }
+
+    pub fn open_edit(&mut self, id: i64) {
+        self.open = true;
+        self.editing = Some(id);
+        self.error = None;
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.editing = None;
+        self.error = None;
+    }
+
+    pub fn is_editing(&self) -> bool {
+        self.editing.is_some()
+    }
+}
+
+// Input helpers.
+
+pub(crate) fn text_input(
+    placeholder: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<InputState> {
+    cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+}
+
+pub(crate) fn input_with(
+    value: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<InputState> {
+    let value = value.into();
+    cx.new(|cx| InputState::new(window, cx).default_value(value))
+}
+
+/// The trimmed text of `input`.
+pub(crate) fn value(input: &Entity<InputState>, cx: &App) -> String {
+    input.read(cx).value().trim().to_owned()
+}
+
+/// The trimmed text of `input`, or `None` when it is blank.
+pub(crate) fn optional(input: &Entity<InputState>, cx: &App) -> Option<String> {
+    let text = value(input, cx);
+    (!text.is_empty()).then_some(text)
+}
+
+pub(crate) fn set(
+    input: &Entity<InputState>,
+    text: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let text = text.into();
+    input.update(cx, |input, cx| input.set_value(text, window, cx));
+}
+
+pub(crate) fn clear(inputs: &[&Entity<InputState>], window: &mut Window, cx: &mut App) {
+    for input in inputs {
+        input.update(cx, |input, cx| input.clean(window, cx));
+    }
+}
+
+/// Parses `input` as a number, naming `label` in the error.
+pub(crate) fn number(input: &Entity<InputState>, label: &str, cx: &App) -> Result<f64, String> {
+    value(input, cx)
+        .parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
+        .ok_or_else(|| format!("{label} must be a number."))
+}
+
+/// Formats a quantity without a trailing `.0` for whole numbers.
+pub(crate) fn quantity_text(quantity: f64) -> String {
+    if quantity.fract() == 0.0 {
+        format!("{quantity:.0}")
+    } else {
+        format!("{quantity:.2}")
+    }
+}
+
+// Pickers.
+
+/// One option in a [`Picker`].
+#[derive(Debug, Clone)]
+pub(crate) struct Choice<V> {
+    pub value: V,
+    pub label: SharedString,
+}
+
+impl<V> Choice<V> {
+    pub fn new(value: V, label: impl Into<SharedString>) -> Self {
+        Self {
+            value,
+            label: label.into(),
+        }
+    }
+}
+
+impl<V: Clone + PartialEq + 'static> SearchableListItem for Choice<V> {
+    type Value = V;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &V {
+        &self.value
+    }
+}
+
+pub(crate) type Picker<V> = Entity<SelectState<SearchableVec<Choice<V>>>>;
+
+pub(crate) fn picker<V: Clone + PartialEq + 'static>(
+    choices: Vec<Choice<V>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Picker<V> {
+    cx.new(|cx| SelectState::new(SearchableVec::new(choices), None, window, cx).searchable(true))
+}
+
+/// Replaces the options and selects `selected` (or nothing).
+pub(crate) fn reset_picker<V: Clone + PartialEq + 'static>(
+    picker: &Picker<V>,
+    choices: Vec<Choice<V>>,
+    selected: Option<&V>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    picker.update(cx, |state, cx| {
+        state.set_items(SearchableVec::new(choices), window, cx);
+        match selected {
+            Some(value) => state.set_selected_value(value, window, cx),
+            None => state.set_selected_index(None, window, cx),
+        }
+    });
+}
+
+pub(crate) fn picked<V: Clone + PartialEq + 'static>(picker: &Picker<V>, cx: &App) -> Option<V> {
+    picker.read(cx).selected_value().cloned()
+}
+
+// Layout.
+
+type ClickFn = dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static;
+type ClickHandler = Box<ClickFn>;
+
+/// What a form overlay shows around its fields.
+pub(crate) struct FormFrame {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub subtitle: &'static str,
+    pub save_label: &'static str,
+    pub width: f32,
+}
+
+/// A centred modal with a header, the form body, the error and Cancel/Save buttons.
+pub(crate) fn form_overlay(
+    frame: FormFrame,
+    theme: Theme,
+    state: (&FormState, SaveState),
+    body: impl IntoElement,
+    on_cancel: ClickHandler,
+    on_save: ClickHandler,
+) -> AnyElement {
+    let (form, save) = state;
+    let saving = save.is_saving();
+    let on_cancel: std::rc::Rc<ClickFn> = on_cancel.into();
+    let close = on_cancel.clone();
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(gpui::rgba(0x00000080))
+        .child(
+            v_flex()
+                .w(px(frame.width))
+                .max_h(relative(0.9))
+                .overflow_y_scrollbar()
+                .gap_4()
+                .p(px(20.))
+                .rounded(px(18.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.surface_raised)
+                .child(
+                    h_flex()
+                        .items_start()
+                        .gap_3()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_size(px(20.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.bright_white)
+                                        .child(frame.title),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(13.))
+                                        .text_color(theme.muted_strong)
+                                        .child(frame.subtitle),
+                                ),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("{}-close", frame.id)))
+                                .ghost()
+                                .label("Close")
+                                .on_click(move |event, window, cx| close(event, window, cx)),
+                        ),
+                )
+                .child(body)
+                .when_some(form.error.clone(), |this, error| {
+                    this.child(error_tag(error))
+                })
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new(SharedString::from(format!("{}-cancel", frame.id)))
+                                .secondary()
+                                .label("Cancel")
+                                .on_click(move |event, window, cx| on_cancel(event, window, cx)),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("{}-save", frame.id)))
+                                .primary()
+                                .loading(saving)
+                                .disabled(saving)
+                                .label(frame.save_label)
+                                .on_click(on_save),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
+pub(crate) fn error_tag(message: impl Into<SharedString>) -> impl IntoElement {
+    Tag::danger().outline().rounded_full().child(message.into())
+}
+
+/// A Cancel handler that closes the form chosen by `form` and re-renders.
+pub(crate) fn close_handler(
+    cx: &mut Context<RootView>,
+    form: fn(&mut RootView) -> &mut FormState,
+) -> ClickHandler {
+    Box::new(cx.listener(move |this, _, _, cx| {
+        form(this).close();
+        cx.notify();
+    }))
+}
+
+/// A Save handler that runs `submit` and re-renders.
+pub(crate) fn save_handler(
+    cx: &mut Context<RootView>,
+    submit: fn(&mut RootView, &mut Window, &mut Context<RootView>),
+) -> ClickHandler {
+    Box::new(cx.listener(move |this, _, window, cx| {
+        submit(this, window, cx);
+        cx.notify();
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn form_state_tracks_create_and_edit() {
+        let mut form = FormState::default();
+        form.open_edit(4);
+        assert!(form.open && form.is_editing());
+        form.error = Some("bad".into());
+        form.open_new();
+        assert!(form.open && !form.is_editing() && form.error.is_none());
+        form.close();
+        assert!(!form.open);
+    }
+
+    #[test]
+    fn quantity_text_drops_trailing_zeroes_for_whole_numbers() {
+        assert_eq!(quantity_text(3.0), "3");
+        assert_eq!(quantity_text(2.5), "2.50");
+    }
+}

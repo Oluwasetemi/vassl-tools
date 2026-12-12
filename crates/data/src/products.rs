@@ -260,7 +260,6 @@ mod tests {
                 product_id: product.id,
                 quantity: 1.0,
                 cost_price_usd: 10.0,
-                duty_cost_usd: 0.0,
                 markup_percent: 30.0,
                 effective_date: "2026-01-01".into(),
                 notes: None,
