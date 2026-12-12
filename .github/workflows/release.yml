@@ -1,0 +1,140 @@
+name: Release
+
+# Push a tag such as v0.2.0 or v0.2.0-beta.1 to build installers and publish a GitHub
+# release. The in-app updater reads these releases: keep the asset names below unchanged.
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    name: macOS (${{ matrix.arch }})
+    runs-on: macos-15
+    strategy:
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: arm64
+          - target: x86_64-apple-darwin
+            arch: x86_64
+    env:
+      SIGNED: ${{ secrets.DEV_ID_CERT != '' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }} -p vassl-tools-desktop
+
+      - name: Import signing certificate
+        if: env.SIGNED == 'true'
+        env:
+          DEV_ID_CERT: ${{ secrets.DEV_ID_CERT }}
+          DEV_ID_CERT_PASSWORD: ${{ secrets.DEV_ID_CERT_PASSWORD }}
+          DEV_ID_IDENTITY: ${{ secrets.DEV_ID_IDENTITY }}
+        run: |
+          echo "$DEV_ID_CERT" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          KEYCHAIN_PASSWORD=$(openssl rand -hex 16)
+          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security set-keychain-settings -lut 3600 build.keychain
+          security import "$RUNNER_TEMP/cert.p12" -k build.keychain -P "$DEV_ID_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" build.keychain
+          rm "$RUNNER_TEMP/cert.p12"
+          echo "SIGN_IDENTITY=$DEV_ID_IDENTITY" >> "$GITHUB_ENV"
+
+      - name: Bundle .app, zip and DMG
+        run: script/bundle-macos.sh ${{ matrix.target }} ${{ matrix.arch }}
+
+      - name: Notarize DMG
+        if: env.SIGNED == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_ID_PASSWORD: ${{ secrets.APPLE_ID_PASSWORD }}
+          TEAM_ID: ${{ secrets.TEAM_ID }}
+        run: |
+          xcrun notarytool submit "dist/VASSL-macos-${{ matrix.arch }}.dmg" \
+            --apple-id "$APPLE_ID" --team-id "$TEAM_ID" --password "$APPLE_ID_PASSWORD" --wait
+          xcrun stapler staple "dist/VASSL-macos-${{ matrix.arch }}.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: |
+            dist/VASSL-macos-${{ matrix.arch }}.zip
+            dist/VASSL-macos-${{ matrix.arch }}.zip.sha256
+            dist/VASSL-macos-${{ matrix.arch }}.dmg
+
+  windows:
+    name: Windows (x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release --locked --target x86_64-pc-windows-msvc -p vassl-tools-desktop
+
+      - name: Install WiX 3 and cargo-wix
+        shell: pwsh
+        run: |
+          if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue) -and -not $env:WIX) {
+            choco install wixtoolset --version 3.14.1 -y --no-progress
+          }
+          cargo install cargo-wix --locked --version "^0.3"
+
+      - name: Build MSI
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          cargo wix -p vassl-tools-desktop --no-build --nocapture --target x86_64-pc-windows-msvc --output dist\VASSL-windows-x86_64.msi
+
+      - name: Zip for the updater
+        shell: pwsh
+        run: |
+          $bin = "target\x86_64-pc-windows-msvc\release\vassl-tools.exe"
+          New-Item -ItemType Directory -Force staging | Out-Null
+          Copy-Item $bin staging\vassl-tools.exe
+          # The previous app's updater looks for vassl.exe; ship a copy so it can move to this one.
+          Copy-Item $bin staging\vassl.exe
+          Compress-Archive -Path staging\* -DestinationPath dist\VASSL-windows-x86_64.zip -Force
+          $hash = (Get-FileHash dist\VASSL-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  VASSL-windows-x86_64.zip" | Out-File -Encoding ascii -NoNewline dist\VASSL-windows-x86_64.zip.sha256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x86_64
+          path: |
+            dist/VASSL-windows-x86_64.zip
+            dist/VASSL-windows-x86_64.zip.sha256
+            dist/VASSL-windows-x86_64.msi
+
+  publish:
+    name: Publish release
+    needs: [macos, windows]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: VASSL Tools ${{ github.ref_name }}
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          files: artifacts/*
