@@ -475,8 +475,7 @@ fn quotation_table(v: &ViewCtx<'_>, limit: usize) -> RecordTable {
                 subtitle: project.into(),
                 value: quotation
                     .display_date()
-                    .unwrap_or("No date")
-                    .to_owned()
+                    .unwrap_or_else(|| "No date".into())
                     .into(),
                 status: quotation_status_tag(quotation.status).into_any_element(),
             }

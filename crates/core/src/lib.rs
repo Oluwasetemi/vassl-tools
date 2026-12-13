@@ -20,7 +20,8 @@ pub use product::{
 pub use project::{NewProject, Project, ProjectError, ProjectStatus};
 pub use quotation::{
     line_total, round_cents, LineItemError, LineItemInput, NewQuotation, NewQuotationItem,
-    Quotation, QuotationItem, QuotationStatus, QuotationTotals, DEPOSIT_SHARE,
+    Quotation, QuotationItem, QuotationStatus, QuotationTotals, BUSINESS_UTC_OFFSET_SECS,
+    DEPOSIT_SHARE,
 };
 pub use search::{search, SearchHit, SearchSources, SearchTarget, MAX_SEARCH_HITS};
 pub use settings::{
