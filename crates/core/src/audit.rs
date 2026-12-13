@@ -31,17 +31,20 @@ const NOISE: [&str; 3] = ["updated_at", "password_hash", "id"];
 
 impl AuditEntry {
     /// A readable name for the kind of record changed, such as "Price" for `price_book_entries`.
+    #[must_use]
     pub fn record_kind(&self) -> &str {
         record_kind(&self.table_name)
     }
 
     /// The action in lower case. The previous app wrote `CREATE` and `DELETE`; this app writes
     /// `create` and `delete`, and both must count and look the same.
+    #[must_use]
     pub fn action_key(&self) -> String {
         self.action.to_ascii_lowercase()
     }
 
     /// The action as a past-tense verb, such as "Updated".
+    #[must_use]
     pub fn action_label(&self) -> String {
         match self.action_key().as_str() {
             "create" => "Created".into(),
@@ -58,6 +61,7 @@ impl AuditEntry {
 
     /// The fields whose values differ, in field-name order. Values that are not JSON objects
     /// (or are missing) contribute no fields.
+    #[must_use]
     pub fn changes(&self) -> Vec<FieldChange> {
         let parse = |value: &Option<String>| -> serde_json::Map<String, Value> {
             value
@@ -90,6 +94,7 @@ impl AuditEntry {
     }
 
     /// Whether `query` appears in who, what kind, the action or the record number, ignoring case.
+    #[must_use]
     pub fn matches(&self, query: &str) -> bool {
         let query = query.trim().to_lowercase();
         query.is_empty()
@@ -119,6 +124,7 @@ const RECORD_KINDS: [(&str, &str); 9] = [
 ];
 
 /// What a table's rows are called, such as "Stock movement" for `stock_entries`.
+#[must_use]
 pub fn record_kind(table_name: &str) -> &str {
     RECORD_KINDS
         .iter()
@@ -128,6 +134,7 @@ pub fn record_kind(table_name: &str) -> &str {
 
 /// Tables whose record kind contains `query` (case ignored), so "stock movement" finds
 /// `stock_entries` when searching the database.
+#[must_use]
 pub fn tables_with_kind_matching(query: &str) -> Vec<&'static str> {
     let query = query.trim().to_lowercase();
     RECORD_KINDS

@@ -198,7 +198,7 @@ impl RootView {
 
     pub(crate) fn render_restore_confirm(
         &self,
-        theme: Theme,
+        theme: &Theme,
         save: SaveState,
         cx: &mut Context<Self>,
     ) -> AnyElement {

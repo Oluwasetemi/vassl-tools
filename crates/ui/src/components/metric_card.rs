@@ -24,8 +24,8 @@ impl MetricCard {
         }
     }
 
-    pub fn theme(mut self, theme: Theme) -> Self {
-        self.theme = theme;
+    pub fn theme(mut self, theme: &Theme) -> Self {
+        self.theme = *theme;
         self
     }
 }

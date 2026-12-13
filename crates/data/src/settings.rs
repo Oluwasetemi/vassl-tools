@@ -7,7 +7,13 @@ use crate::{audit::log_audit, get_setting, session, set_setting, write};
 
 pub use vassl_tools_core::{AppSettings, SettingsGroup};
 
+/// Workspace defaults. Any signed-in user may read them (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, or the database cannot be read.
 pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
+    session::require(conn, &[])?;
     let defaults = AppSettings::default();
     Ok(AppSettings {
         pricebook_currency: get_setting(conn, "pricebook.currency")?
@@ -175,5 +181,8 @@ mod tests {
             load_app_settings(&conn).unwrap().pricebook_usd_to_jmd_rate,
             before
         );
+
+        crate::sign_out(&conn).unwrap();
+        assert!(load_app_settings(&conn).is_err());
     }
 }

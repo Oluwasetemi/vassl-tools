@@ -97,6 +97,15 @@ impl Workspace {
         product.stock_level(self.on_hand(product.id))
     }
 
+    /// How many products need restocking, without sorting them (the sidebar badge).
+    pub fn restock_count(&self) -> usize {
+        self.products
+            .items
+            .iter()
+            .filter(|product| self.stock_level(product).needs_restock())
+            .count()
+    }
+
     /// Products at or below their restock threshold, lowest cover first.
     pub fn restock_alerts(&self) -> Vec<&Product> {
         let mut alerts = self
@@ -204,6 +213,13 @@ pub(crate) enum DeleteTarget {
 
 impl RootView {
     pub(crate) fn refresh_latest_audit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .session
+            .as_ref()
+            .is_some_and(|user| user.can(Permission::Admin))
+        {
+            return;
+        }
         self.run_db(
             window,
             cx,
@@ -285,6 +301,14 @@ impl RootView {
     }
 
     pub(crate) fn reload_quotations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The data layer refuses quotations to users who may not open them.
+        if !self
+            .session
+            .as_ref()
+            .is_some_and(|user| user.can(vassl_tools_core::Permission::Quotations))
+        {
+            return;
+        }
         self.data.quotations.start_loading();
         self.run_db(
             window,
@@ -346,12 +370,17 @@ impl RootView {
                     .get(&Section::AuditLog)
                     .copied()
                     .unwrap_or(crate::views::TABLE_PAGE);
+                self.audit_request_id = self.audit_request_id.wrapping_add(1);
+                let request_id = self.audit_request_id;
                 self.data.audit.start_loading();
                 self.run_db(
                     window,
                     cx,
                     move |conn| list_audit(conn, &filter, limit),
-                    |this, result, _, _| {
+                    move |this, result, _, _| {
+                        if this.audit_request_id != request_id || this.session.is_none() {
+                            return;
+                        }
                         let entries = result.map(|mut page| {
                             let entries = std::mem::take(&mut page.entries);
                             this.data.audit_totals = page;

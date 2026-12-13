@@ -22,3 +22,8 @@ vassl-tools-core.workspace = true
 [dev-dependencies]
 futures-executor.workspace = true
 tempfile = "3"
+
+# Public functions say how they fail and flag results that must not be ignored.
+[lints.clippy]
+missing_errors_doc = "warn"
+must_use_candidate = "warn"

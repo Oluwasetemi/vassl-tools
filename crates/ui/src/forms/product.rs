@@ -35,7 +35,7 @@ pub(crate) struct ProductForm {
 impl ProductForm {
     /// The field that takes the keyboard when the form opens.
     pub(crate) fn first_field(&self) -> &Entity<InputState> {
-        &self.sku
+        &self.name
     }
 
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
@@ -168,7 +168,7 @@ impl ProductForm {
         Ok(product)
     }
 
-    pub fn render(&self, theme: Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {
+    pub fn render(&self, theme: &Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {
         let editing = self.state.is_editing();
         form_overlay(
             FormFrame {

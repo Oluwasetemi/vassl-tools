@@ -139,6 +139,7 @@ fn nav(v: &ViewCtx<'_>, query: &str, cx: &mut Context<RootView>) -> impl IntoEle
                         .child(page.label())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.settings_form.page = page;
+                            this.settings_form.state.error = None;
                             cx.notify();
                         }))
                 }))
@@ -186,6 +187,7 @@ fn header(v: &ViewCtx<'_>, page: SettingsPage, cx: &mut Context<RootView>) -> im
                 Button::new("settings-restore")
                     .ghost()
                     .small()
+                    .tab_stop(!v.overlay_open)
                     .icon(IconName::RotateCw)
                     .label("Restore defaults")
                     .disabled(!restorable || saving)
@@ -198,6 +200,7 @@ fn header(v: &ViewCtx<'_>, page: SettingsPage, cx: &mut Context<RootView>) -> im
                 Button::new("settings-save")
                     .primary()
                     .small()
+                    .tab_stop(!v.overlay_open)
                     .label(if dirty { "Save changes" } else { "Saved" })
                     .loading(saving)
                     .disabled(!dirty || saving)
@@ -211,6 +214,7 @@ fn header(v: &ViewCtx<'_>, page: SettingsPage, cx: &mut Context<RootView>) -> im
             Button::new("settings-close")
                 .ghost()
                 .small()
+                .tab_stop(!v.overlay_open)
                 .icon(IconName::Close)
                 .tooltip("Close settings")
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -276,7 +280,9 @@ fn page_body(
                                     )
                                     .child(div().flex_none().child(match row.action {
                                         RowAction::Control(kind) => control(v, kind, cx),
-                                        RowAction::EditUser(id) => edit_user_button(id, cx),
+                                        RowAction::EditUser(id) => {
+                                            edit_user_button(id, v.overlay_open, cx)
+                                        }
                                         RowAction::Nothing => div().into_any_element(),
                                     }))
                             },
@@ -345,10 +351,11 @@ fn expand_rows(v: &ViewCtx<'_>, rows: Vec<crate::settings_pages::Row>) -> Vec<Sh
     shown
 }
 
-fn edit_user_button(id: i64, cx: &mut Context<RootView>) -> AnyElement {
+fn edit_user_button(id: i64, overlay_open: bool, cx: &mut Context<RootView>) -> AnyElement {
     Button::new(SharedString::from(format!("edit-user-{id}")))
         .secondary()
         .small()
+        .tab_stop(!overlay_open)
         .label("Edit")
         .on_click(cx.listener(move |this, _, window, cx| {
             this.open_user_edit_form(id, window, cx);
@@ -356,7 +363,7 @@ fn edit_user_button(id: i64, cx: &mut Context<RootView>) -> AnyElement {
         .into_any_element()
 }
 
-fn value_text(theme: Theme, text: impl Into<SharedString>) -> AnyElement {
+fn value_text(theme: &Theme, text: impl Into<SharedString>) -> AnyElement {
     div()
         .max_w(px(320.))
         .truncate()
@@ -366,22 +373,28 @@ fn value_text(theme: Theme, text: impl Into<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
-fn field(input: &gpui::Entity<gpui_component::input::InputState>, width: f32) -> AnyElement {
+fn field(
+    input: &gpui::Entity<gpui_component::input::InputState>,
+    width: f32,
+    disabled: bool,
+) -> AnyElement {
     div()
         .w(px(width))
-        .child(Input::new(input))
+        .child(Input::new(input).disabled(disabled))
         .into_any_element()
 }
 
 fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> AnyElement {
     let theme = v.theme;
     let form = v.settings_form;
+    let read_only = !v.user.is_admin;
     match control {
         Control::Username => value_text(theme, v.user.username.clone()),
         Control::Role => value_text(theme, user_role(v.user)),
         Control::ChangePassword => Button::new("settings-change-password")
             .secondary()
             .small()
+            .tab_stop(!v.overlay_open)
             .label("Change password")
             .on_click(cx.listener(|this, _, window, cx| this.open_password_change(window, cx)))
             .into_any_element(),
@@ -389,16 +402,17 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
             .danger()
             .ghost()
             .small()
+            .tab_stop(!v.overlay_open)
             .label("Sign out")
             .on_click(cx.listener(|this, _, window, cx| this.sign_out(window, cx)))
             .into_any_element(),
-        Control::Currency => field(&form.currency, 120.),
-        Control::ExchangeRate => field(&form.rate, 120.),
-        Control::Markup => field(&form.margin, 120.),
-        Control::QuotePrefix => field(&form.quote_prefix, 160.),
-        Control::Gct => field(&form.tax_rate, 120.),
-        Control::ValidityDays => field(&form.validity_days, 120.),
-        Control::NotesTemplate => field(&form.notes_template, 280.),
+        Control::Currency => field(&form.currency, 120., read_only),
+        Control::ExchangeRate => field(&form.rate, 120., read_only),
+        Control::Markup => field(&form.margin, 120., read_only),
+        Control::QuotePrefix => field(&form.quote_prefix, 160., read_only),
+        Control::Gct => field(&form.tax_rate, 120., read_only),
+        Control::ValidityDays => field(&form.validity_days, 120., read_only),
+        Control::NotesTemplate => field(&form.notes_template, 280., read_only),
         Control::Shortcut(index) => {
             let keys = SHORTCUTS[index].keys;
             match Keystroke::parse(keys) {
@@ -409,6 +423,7 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
         Control::AddUser => Button::new("settings-add-user")
             .primary()
             .small()
+            .tab_stop(!v.overlay_open)
             .icon(IconName::Plus)
             .label("New user")
             .on_click(cx.listener(|this, _, window, cx| this.open_user_form(window, cx)))
@@ -425,10 +440,15 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
         Control::Logs => Button::new("settings-show-logs")
             .outline()
             .small()
+            .tab_stop(!v.overlay_open)
             .icon(IconName::FolderOpen)
             .label("Show logs")
-            .on_click(cx.listener(|_, _, _, cx| {
-                let dir = vassl_tools_data::logs_dir();
+            .on_click(cx.listener(|this, _, _, cx| {
+                let dir = this
+                    .db_path
+                    .as_deref()
+                    .map(vassl_tools_data::logs_dir_for)
+                    .unwrap_or_else(vassl_tools_data::logs_dir);
                 // The folder is created at startup; open it, or its parent if logging failed.
                 if dir.is_dir() {
                     cx.open_with_system(&dir);
@@ -440,6 +460,7 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
         Control::RevealDataFile => Button::new("settings-reveal-data")
             .outline()
             .small()
+            .tab_stop(!v.overlay_open)
             .icon(IconName::FolderOpen)
             .label("Show in Finder")
             .disabled(v.db_path.is_none())
@@ -448,18 +469,21 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
         Control::BackUp => Button::new("settings-back-up")
             .outline()
             .small()
+            .tab_stop(!v.overlay_open)
             .label("Back up…")
             .on_click(cx.listener(|this, _, window, cx| this.back_up_database(window, cx)))
             .into_any_element(),
         Control::Restore => Button::new("settings-restore")
             .danger()
             .small()
+            .tab_stop(!v.overlay_open)
             .label("Restore…")
             .on_click(cx.listener(|this, _, window, cx| this.choose_restore(window, cx)))
             .into_any_element(),
         Control::Import => Button::new("settings-import")
             .outline()
             .small()
+            .tab_stop(!v.overlay_open)
             .label("Import…")
             .loading(v.importing)
             .on_click(cx.listener(|this, _, window, cx| this.import_spreadsheet(window, cx)))
@@ -482,11 +506,15 @@ fn update_control(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement {
                 Button::new("settings-update-busy")
                     .ghost()
                     .small()
+                    .tab_stop(!v.overlay_open)
                     .loading(true),
             )
         })
         .when_some(v.updates.action(), |row, (label, action)| {
-            let button = Button::new("settings-update").small().label(label);
+            let button = Button::new("settings-update")
+                .small()
+                .tab_stop(!v.overlay_open)
+                .label(label);
             let button = if action == UpdateAction::Check {
                 button.outline()
             } else {
