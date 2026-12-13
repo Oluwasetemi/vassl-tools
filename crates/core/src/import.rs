@@ -40,6 +40,7 @@ pub struct ImportSummary {
 
 impl ImportSummary {
     /// "12 products added, 3 updated, 2 suppliers added, 15 prices recorded".
+    #[must_use]
     pub fn describe(&self) -> String {
         let plural = |count: usize, one: &str, many: &str| {
             format!("{count} {}", if count == 1 { one } else { many })

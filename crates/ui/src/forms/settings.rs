@@ -1,7 +1,7 @@
 use gpui::{App, Context, Entity, Window};
 use gpui_component::{input::InputState, notification::Notification, WindowExt as _};
 use vassl_tools_core::AuthUser;
-use vassl_tools_data::{load_app_settings, save_app_settings, AppSettings};
+use vassl_tools_data::{save_settings_group, AppSettings, SettingsGroup};
 
 use super::{input_with, set, text_input, value, FormState};
 use crate::{settings_pages::SettingsPage, RootView};
@@ -57,85 +57,99 @@ impl SettingsForm {
     }
 
     fn fill(&self, settings: &AppSettings, window: &mut Window, cx: &mut App) {
-        let settings = settings.clone();
-        set(&self.currency, settings.pricebook_currency, window, cx);
-        set(&self.rate, settings.pricebook_usd_to_jmd_rate, window, cx);
-        set(&self.margin, settings.pricebook_default_margin, window, cx);
-        set(&self.quote_prefix, settings.quotations_prefix, window, cx);
-        set(&self.tax_rate, settings.quotations_tax_rate, window, cx);
-        set(
-            &self.notes_template,
-            settings.quotations_notes_template,
-            window,
-            cx,
-        );
-        set(
-            &self.validity_days,
-            settings.quotations_validity_days,
-            window,
-            cx,
-        );
+        self.fill_group(SettingsGroup::PriceBook, settings, window, cx);
+        self.fill_group(SettingsGroup::Quotations, settings, window, cx);
+    }
+
+    fn fill_group(
+        &self,
+        group: SettingsGroup,
+        settings: &AppSettings,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        match group {
+            SettingsGroup::PriceBook => {
+                set(
+                    &self.currency,
+                    settings.pricebook_currency.clone(),
+                    window,
+                    cx,
+                );
+                set(
+                    &self.rate,
+                    settings.pricebook_usd_to_jmd_rate.clone(),
+                    window,
+                    cx,
+                );
+                set(
+                    &self.margin,
+                    settings.pricebook_default_margin.clone(),
+                    window,
+                    cx,
+                );
+            }
+            SettingsGroup::Quotations => {
+                set(
+                    &self.quote_prefix,
+                    settings.quotations_prefix.clone(),
+                    window,
+                    cx,
+                );
+                set(
+                    &self.tax_rate,
+                    settings.quotations_tax_rate.clone(),
+                    window,
+                    cx,
+                );
+                set(
+                    &self.notes_template,
+                    settings.quotations_notes_template.clone(),
+                    window,
+                    cx,
+                );
+                set(
+                    &self.validity_days,
+                    settings.quotations_validity_days.clone(),
+                    window,
+                    cx,
+                );
+            }
+        }
     }
 
     /// Puts the built-in defaults of `page` into its inputs. Nothing is saved until Save.
     pub fn restore_defaults(&self, page: SettingsPage, window: &mut Window, cx: &mut App) {
-        let defaults = AppSettings::default();
-        let current = self.current(cx);
-        let restored = match page {
-            SettingsPage::PriceBook => AppSettings {
-                pricebook_currency: defaults.pricebook_currency,
-                pricebook_usd_to_jmd_rate: defaults.pricebook_usd_to_jmd_rate,
-                pricebook_default_margin: defaults.pricebook_default_margin,
-                ..current
-            },
-            SettingsPage::Quotations => AppSettings {
-                quotations_prefix: defaults.quotations_prefix,
-                quotations_tax_rate: defaults.quotations_tax_rate,
-                quotations_notes_template: defaults.quotations_notes_template,
-                quotations_validity_days: defaults.quotations_validity_days,
-                ..current
-            },
-            _ => return,
+        let Some(group) = page.group() else {
+            return;
         };
-        self.fill(&restored, window, cx);
+        self.fill_group(group, &AppSettings::default(), window, cx);
     }
 
-    /// Whether the inputs differ from what is saved.
-    pub fn is_dirty(&self, cx: &App) -> bool {
-        self.current(cx) != self.saved
+    /// Shows `saved` for `page`'s fields only; unsaved edits on other pages stay as typed.
+    pub fn apply_page(
+        &mut self,
+        page: SettingsPage,
+        saved: AppSettings,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(group) = page.group() {
+            self.fill_group(group, &saved, window, cx);
+        }
+        self.saved = saved;
+    }
+
+    /// Whether `page`'s inputs differ from what is saved.
+    pub fn is_dirty(&self, page: SettingsPage, cx: &App) -> bool {
+        page.group()
+            .is_some_and(|group| !self.current(cx).group_eq(group, &self.saved))
     }
 
     /// Whether the inputs of `page` differ from the built-in defaults.
     pub fn differs_from_defaults(&self, page: SettingsPage, cx: &App) -> bool {
-        let current = self.current(cx);
-        let defaults = AppSettings::default();
-        match page {
-            SettingsPage::PriceBook => {
-                (
-                    &current.pricebook_currency,
-                    &current.pricebook_usd_to_jmd_rate,
-                    &current.pricebook_default_margin,
-                ) != (
-                    &defaults.pricebook_currency,
-                    &defaults.pricebook_usd_to_jmd_rate,
-                    &defaults.pricebook_default_margin,
-                )
-            }
-            SettingsPage::Quotations => {
-                (
-                    &current.quotations_prefix,
-                    &current.quotations_tax_rate,
-                    &current.quotations_notes_template,
-                    &current.quotations_validity_days,
-                ) != (
-                    &defaults.quotations_prefix,
-                    &defaults.quotations_tax_rate,
-                    &defaults.quotations_notes_template,
-                    &defaults.quotations_validity_days,
-                )
-            }
-            _ => false,
-        }
+        page.group()
+            .is_some_and(|group| !self.current(cx).group_eq(group, &AppSettings::default()))
     }
 
     pub fn default_markup(&self) -> String {
@@ -152,16 +166,10 @@ impl SettingsForm {
 
     /// Saved quotation defaults; anything unreadable falls back to the built-in default.
     pub fn quotation_defaults(&self) -> QuotationDefaults {
-        let parse = |text: &str, fallback: f64| {
-            text.parse::<f64>()
-                .ok()
-                .filter(|v| v.is_finite() && *v >= 0.0)
-                .unwrap_or(fallback)
-        };
         QuotationDefaults {
-            exchange_rate_jmd: parse(&self.saved.pricebook_usd_to_jmd_rate, 157.5),
-            gct_percent: parse(&self.saved.quotations_tax_rate, 15.0),
-            validity_days: self.saved.quotations_validity_days.parse().unwrap_or(30),
+            exchange_rate_jmd: self.saved.exchange_rate_jmd(),
+            gct_percent: self.saved.gct_percent(),
+            validity_days: self.saved.validity_days(),
         }
     }
 
@@ -178,31 +186,12 @@ impl SettingsForm {
         }
     }
 
-    fn read(&self, cx: &App) -> Result<AppSettings, String> {
+    /// The inputs as typed, with only `group`'s fields checked.
+    fn read(&self, group: SettingsGroup, cx: &App) -> Result<AppSettings, String> {
         let settings = self.current(cx);
-        let positive = |text: &str| text.parse::<f64>().is_ok_and(|v| v > 0.0);
-        let non_negative = |text: &str| text.parse::<f64>().is_ok_and(|v| v >= 0.0);
-        if settings.pricebook_currency.is_empty() {
-            return Err("Enter a currency.".into());
-        }
-        if !positive(&settings.pricebook_usd_to_jmd_rate) {
-            return Err("The exchange rate must be a number greater than 0.".into());
-        }
-        if !non_negative(&settings.pricebook_default_margin)
-            || !non_negative(&settings.quotations_tax_rate)
-        {
-            return Err("Margin and GCT must be numbers of 0 or more.".into());
-        }
-        if !settings
-            .quotations_validity_days
-            .parse::<i64>()
-            .is_ok_and(|days| days > 0)
-        {
-            return Err("Validity must be a whole number of days.".into());
-        }
-        if settings.quotations_prefix.is_empty() {
-            return Err("Enter a quotation number prefix.".into());
-        }
+        settings
+            .validate_group(group)
+            .map_err(|err| err.to_string())?;
         Ok(settings)
     }
 }
@@ -230,7 +219,11 @@ impl RootView {
                 Some("Only administrators can change workspace defaults.".into());
             return;
         }
-        let settings = match self.settings_form.read(cx) {
+        let page = self.settings_form.page;
+        let Some(group) = page.group() else {
+            return;
+        };
+        let settings = match self.settings_form.read(group, cx) {
             Ok(settings) => settings,
             Err(message) => {
                 self.settings_form.state.error = Some(message);
@@ -244,15 +237,13 @@ impl RootView {
         self.run_db(
             window,
             cx,
-            move |conn| {
-                save_app_settings(conn, &settings)?;
-                load_app_settings(conn)
-            },
-            |this, result, window, cx| {
+            move |conn| save_settings_group(conn, group, &settings),
+            move |this, result, window, cx| {
                 this.finish_save();
                 match result {
                     Ok(settings) => {
-                        this.settings_form.apply(settings, window, cx);
+                        this.settings_form.apply_page(page, settings, window, cx);
+                        this.refresh_latest_audit(window, cx);
                         window.push_notification(Notification::success("Settings saved."), cx);
                     }
                     Err(err) => this.settings_form.state.error = Some(format!("{err:#}")),

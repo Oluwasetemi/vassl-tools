@@ -66,7 +66,7 @@ impl LineItemForm {
             .map_err(|err| err.to_string())
     }
 
-    pub fn render(&self, theme: Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {
+    pub fn render(&self, theme: &Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {
         let editing = self.state.is_editing();
         let total = self
             .read(cx)
@@ -183,15 +183,8 @@ impl RootView {
                     .and_then(|qid| self.data.quotation(qid))
                     .map(|quote| quote.exchange_rate_jmd)
                     .filter(|rate| rate.is_finite() && *rate > 0.0)
-                    .unwrap_or_else(|| {
-                        let default_rate =
-                            self.settings_form.quotation_defaults().exchange_rate_jmd;
-                        if default_rate.is_finite() && default_rate > 0.0 {
-                            default_rate
-                        } else {
-                            157.5
-                        }
-                    });
+                    // Always positive and finite: it falls back to the built-in default.
+                    .unwrap_or_else(|| self.settings_form.quotation_defaults().exchange_rate_jmd);
                 (format!("{:.2}", price.selling_price_usd / rate), None)
             }
             Some(price) => (
@@ -234,12 +227,7 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(item) = self
-            .data
-            .quotation_items
-            .find(|item| item.id == item_id)
-            .cloned()
-        else {
+        let Some(item) = self.data.quotation_items.get(item_id).cloned() else {
             return;
         };
         let QuotationItem {

@@ -1,37 +1,19 @@
 use anyhow::Result;
 use rusqlite::Connection;
-use serde::{Deserialize, Serialize};
 
 use vassl_tools_core::Permission;
 
 use crate::{audit::log_audit, get_setting, session, set_setting, write};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AppSettings {
-    pub pricebook_currency: String,
-    pub pricebook_usd_to_jmd_rate: String,
-    pub pricebook_default_margin: String,
-    pub quotations_prefix: String,
-    pub quotations_tax_rate: String,
-    pub quotations_notes_template: String,
-    pub quotations_validity_days: String,
-}
+pub use vassl_tools_core::{AppSettings, SettingsGroup};
 
-impl Default for AppSettings {
-    fn default() -> Self {
-        Self {
-            pricebook_currency: "USD".into(),
-            pricebook_usd_to_jmd_rate: "157.50".into(),
-            pricebook_default_margin: "30".into(),
-            quotations_prefix: "VASSL".into(),
-            quotations_tax_rate: "15.0".into(),
-            quotations_notes_template: String::new(),
-            quotations_validity_days: "30".into(),
-        }
-    }
-}
-
+/// Workspace defaults. Any signed-in user may read them (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, or the database cannot be read.
 pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
+    session::require(conn, &[])?;
     let defaults = AppSettings::default();
     Ok(AppSettings {
         pricebook_currency: get_setting(conn, "pricebook.currency")?
@@ -53,13 +35,43 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
 
 /// Saves workspace defaults and records an audit entry. The exchange rate, GCT and quotation
 /// defaults shape every future quotation, so only administrators may change them.
+///
+/// # Errors
+///
+/// Fails when the user is not an administrator, a value is invalid, or the write fails.
 pub fn save_app_settings(conn: &Connection, settings: &AppSettings) -> Result<()> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Admin])?;
+        settings.validate()?;
         let old = load_app_settings(conn)?;
         save_all(conn, settings)?;
         log_audit(conn, "settings", 0, "update", Some(&old), Some(settings))?;
         Ok(())
+    })
+}
+
+/// Saves only `group`'s fields from `draft`, checking only those; the other saved defaults are
+/// left as they are. Returns the defaults as now saved.
+///
+/// # Errors
+///
+/// Fails when the user is not an administrator, one of the group's values is invalid, or the
+/// write fails.
+pub fn save_settings_group(
+    conn: &Connection,
+    group: SettingsGroup,
+    draft: &AppSettings,
+) -> Result<AppSettings> {
+    write(conn, |conn| {
+        session::require(conn, &[Permission::Admin])?;
+        draft.validate_group(group)?;
+        let old = load_app_settings(conn)?;
+        let new = old.with_group(group, draft);
+        if new != old {
+            save_all(conn, &new)?;
+            log_audit(conn, "settings", 0, "update", Some(&old), Some(&new))?;
+        }
+        Ok(new)
     })
 }
 
@@ -116,6 +128,23 @@ mod tests {
     }
 
     #[test]
+    fn a_page_saves_only_its_own_fields() {
+        let conn = signed_in_conn();
+        let mut draft = load_app_settings(&conn).unwrap();
+        // Unfinished on the Price book page, and not saved with Quotations.
+        draft.pricebook_usd_to_jmd_rate = "not yet".into();
+        draft.quotations_tax_rate = "16".into();
+        let saved = save_settings_group(&conn, SettingsGroup::Quotations, &draft).unwrap();
+        assert_eq!(saved.quotations_tax_rate, "16");
+        assert_eq!(
+            saved.pricebook_usd_to_jmd_rate,
+            AppSettings::default().pricebook_usd_to_jmd_rate
+        );
+        assert!(save_settings_group(&conn, SettingsGroup::PriceBook, &draft).is_err());
+        assert_eq!(load_app_settings(&conn).unwrap(), saved);
+    }
+
+    #[test]
     fn staff_cannot_change_shared_defaults() {
         let conn = signed_in_conn();
         crate::create_user(
@@ -152,5 +181,8 @@ mod tests {
             load_app_settings(&conn).unwrap().pricebook_usd_to_jmd_rate,
             before
         );
+
+        crate::sign_out(&conn).unwrap();
+        assert!(load_app_settings(&conn).is_err());
     }
 }
