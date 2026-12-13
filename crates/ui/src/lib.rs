@@ -217,6 +217,29 @@ impl RootView {
                 }
             },
         ));
+        // Enter in Settings search opens the page it is showing, so the result can be reached
+        // without a mouse.
+        let settings_search = view.settings_form.search.clone();
+        view._subscriptions.push(cx.subscribe_in(
+            &settings_search,
+            window,
+            |this, search, event: &InputEvent, window, cx| {
+                if !matches!(event, InputEvent::PressEnter { .. }) {
+                    return;
+                }
+                let Some(user) = &this.session else {
+                    return;
+                };
+                let query = search.read(cx).value().to_string();
+                if let Some(page) =
+                    settings_pages::shown_page(this.settings_form.page, &query, user)
+                {
+                    this.settings_form.page = page;
+                    search.update(cx, |input, cx| input.set_value("", window, cx));
+                    cx.notify();
+                }
+            },
+        ));
         view.schedule_update_check(window, cx);
         view._clock = Some(cx.spawn(async move |this, cx| loop {
             cx.background_executor()

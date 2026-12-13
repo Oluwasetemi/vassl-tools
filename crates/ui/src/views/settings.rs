@@ -18,7 +18,7 @@ use super::ViewCtx;
 use crate::{
     actions::SHORTCUTS,
     forms::{error_tag, grants_summary, user_role},
-    settings_pages::{visible_nav, Control, SettingsPage},
+    settings_pages::{shown_page, visible_nav, Control, SettingsPage},
     theme::Theme,
     updates::{UpdateAction, UpdateStatus},
     RootView,
@@ -39,13 +39,14 @@ fn page_icon(page: SettingsPage) -> IconName {
 pub(super) fn render(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement {
     let form = v.settings_form;
     let query = form.search.read(cx).value().to_string();
-    let page = Some(form.page)
-        .filter(|page| page.is_visible_to(v.user))
+    let shown = shown_page(form.page, &query, v.user);
+    let page = shown
+        .or(Some(form.page).filter(|page| page.is_visible_to(v.user)))
         .unwrap_or_default();
     h_flex()
         .size_full()
         .items_start()
-        .child(nav(v, &query, cx))
+        .child(nav(v, &query, page, cx))
         .child(
             v_flex()
                 .flex_1()
@@ -61,6 +62,14 @@ pub(super) fn render(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement 
                             .px(px(40.))
                             .py(px(32.))
                             .gap(px(28.))
+                            .when(shown.is_none(), |this| {
+                                this.child(
+                                    div()
+                                        .text_size(px(14.))
+                                        .text_color(v.theme.muted)
+                                        .child("No settings match your search."),
+                                )
+                            })
                             .children(page_body(v, page, &query, cx))
                             .when_some(form.state.error.clone(), |this, error| {
                                 this.child(error_tag(error))
@@ -71,10 +80,14 @@ pub(super) fn render(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement 
         .into_any_element()
 }
 
-fn nav(v: &ViewCtx<'_>, query: &str, cx: &mut Context<RootView>) -> impl IntoElement {
+fn nav(
+    v: &ViewCtx<'_>,
+    query: &str,
+    selected: SettingsPage,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
     let theme = v.theme;
     let form = v.settings_form;
-    let selected = form.page;
     let groups = visible_nav(query, v.user);
     v_flex()
         .w(px(260.))
