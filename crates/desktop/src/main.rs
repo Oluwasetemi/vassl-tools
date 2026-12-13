@@ -97,7 +97,7 @@ fn init_logging() -> Option<tracing_appender::non_blocking::WorkerGuard> {
     // A run pointed at another database (development, support) logs beside it, not into the
     // real log folder.
     let dir = non_empty_env_path("VASSL_DB_PATH")
-        .and_then(|db| db.parent().map(|parent| parent.join("logs")))
+        .map(|db| vassl_tools_data::logs_dir_for(&db))
         .unwrap_or_else(vassl_tools_data::logs_dir);
     let file = std::fs::create_dir_all(&dir)
         .map_err(as_text)

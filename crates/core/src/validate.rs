@@ -15,6 +15,10 @@ pub struct InputError(pub &'static str);
 
 /// A record that can check itself before it is saved.
 pub trait Validate {
+    /// # Errors
+    ///
+    /// Fails with the message to show when a field is blank, out of range, not finite or not a real
+    /// date.
     fn validate(&self) -> Result<(), InputError>;
 }
 
@@ -27,6 +31,7 @@ fn ensure(ok: bool, message: &'static str) -> Result<(), InputError> {
 }
 
 /// `YYYY-MM-DD` with a real month and a day that month can have (leap years included).
+#[must_use]
 pub fn is_iso_date(text: &str) -> bool {
     let bytes = text.as_bytes();
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {

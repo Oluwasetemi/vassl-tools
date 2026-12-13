@@ -69,6 +69,7 @@ pub(super) fn detail(
                             let button =
                                 Button::new(SharedString::from(format!("status-{target:?}")))
                                     .small()
+                                    .tab_stop(!v.overlay_open)
                                     .label(label)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.change_quotation_status(target, window, cx);
@@ -85,6 +86,7 @@ pub(super) fn detail(
                     Button::new("quotation-edit")
                         .primary()
                         .small()
+                        .tab_stop(!v.overlay_open)
                         .label("Edit")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_quotation_edit_form(id, window, cx);
@@ -96,6 +98,7 @@ pub(super) fn detail(
         .when(v.pending_delete == Some(DeleteTarget::Quotation), |this| {
             this.child(confirm_delete(
                 theme,
+                v.overlay_open,
                 if quotation.status.holds_stock() {
                     "Delete this accepted quotation? Its products go back into stock."
                 } else {
@@ -141,6 +144,7 @@ pub(super) fn detail(
                     Button::new("add-line")
                         .ghost()
                         .small()
+                        .tab_stop(!v.overlay_open)
                         .icon(IconName::Plus)
                         .label("Add line")
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -243,6 +247,7 @@ fn lines(v: &ViewCtx<'_>, quotation_id: i64, cx: &mut Context<RootView>) -> AnyE
                             Button::new(SharedString::from(format!("edit-line-{item_id}")))
                                 .ghost()
                                 .xsmall()
+                                .tab_stop(!v.overlay_open)
                                 .label("Edit")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.open_line_item_edit_form(item_id, window, cx);
@@ -254,6 +259,7 @@ fn lines(v: &ViewCtx<'_>, quotation_id: i64, cx: &mut Context<RootView>) -> AnyE
                                 Button::new(SharedString::from(format!("remove-line-{item_id}")))
                                     .ghost()
                                     .xsmall()
+                                    .tab_stop(!v.overlay_open)
                                     .label(if confirming {
                                         "Confirm remove"
                                     } else {
@@ -278,7 +284,7 @@ fn lines(v: &ViewCtx<'_>, quotation_id: i64, cx: &mut Context<RootView>) -> AnyE
         .into_any_element()
 }
 
-fn totals(theme: Theme, totals: &QuotationTotals) -> impl IntoElement {
+fn totals(theme: &Theme, totals: &QuotationTotals) -> impl IntoElement {
     let row = |label: String, amount: String, strong: bool| {
         h_flex()
             .text_size(px(13.))

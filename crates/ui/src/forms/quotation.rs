@@ -51,6 +51,7 @@ impl QuotationForm {
             status: picker(status_choices(), window, cx),
             reference: text_input("VASSL-2026-0001", window, cx),
             date: text_input("YYYY-MM-DD", window, cx),
+            // DEFAULT_EXCHANGE_RATE_JMD as text; the placeholder must be a static string.
             rate: text_input("157.50", window, cx),
             discount: text_input("0", window, cx),
             gct: text_input("15", window, cx),
@@ -108,7 +109,7 @@ impl QuotationForm {
         Ok(quote)
     }
 
-    pub fn render(&self, theme: Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {
+    pub fn render(&self, theme: &Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {
         let editing = self.state.is_editing();
         form_overlay(
             FormFrame {

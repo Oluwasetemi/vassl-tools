@@ -27,13 +27,15 @@ fn acquisition_type_from_str(value: &str) -> AcquisitionType {
 }
 
 /// Records a stock movement typed in by a user. Withdrawals may not take more than is on hand.
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn create_stock_entry(conn: &Connection, entry: NewStockEntry) -> Result<StockEntry> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Inventory])?;
         entry.validate()?;
-        if !entry.quantity.is_finite() || entry.quantity == 0.0 {
-            bail!("Enter a quantity other than 0.");
-        }
         if entry.quantity < 0.0 {
             let on_hand = current_stock_for_product(conn, entry.product_id)?;
             if on_hand + entry.quantity < 0.0 {
@@ -113,10 +115,16 @@ fn format_quantity(value: f64) -> String {
     }
 }
 
+/// A lookup list: any signed-in user may read it (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, or the database cannot be read or written.
 pub fn list_stock_entries_for_product(
     conn: &Connection,
     product_id: i64,
 ) -> Result<Vec<StockEntry>> {
+    session::require(conn, &[])?;
     let mut stmt = conn.prepare(&format!(
         "SELECT {STOCK_COLUMNS} FROM stock_entries WHERE product_id = ?1 \
          ORDER BY acquired_at DESC, id DESC"
@@ -127,7 +135,13 @@ pub fn list_stock_entries_for_product(
     Ok(entries)
 }
 
+/// A lookup value: any signed-in user may read it (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, or the database cannot be read.
 pub fn current_stock_for_product(conn: &Connection, product_id: i64) -> Result<f64> {
+    session::require(conn, &[])?;
     Ok(conn.query_row(
         "SELECT COALESCE(SUM(quantity), 0) FROM stock_entries WHERE product_id = ?1",
         [product_id],
@@ -136,7 +150,13 @@ pub fn current_stock_for_product(conn: &Connection, product_id: i64) -> Result<f
 }
 
 /// Stock on hand for every product that has any movement, keyed by product id.
+/// A lookup list: any signed-in user may read it (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, or the database cannot be read or written.
 pub fn stock_on_hand(conn: &Connection) -> Result<HashMap<i64, f64>> {
+    session::require(conn, &[])?;
     let mut stmt =
         conn.prepare("SELECT product_id, SUM(quantity) FROM stock_entries GROUP BY product_id")?;
     let totals = stmt
@@ -145,7 +165,13 @@ pub fn stock_on_hand(conn: &Connection) -> Result<HashMap<i64, f64>> {
     Ok(totals)
 }
 
+/// A lookup record: any signed-in user may read it (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, `id` does not exist, or the database cannot be read.
 pub fn get_stock_entry(conn: &Connection, id: i64) -> Result<StockEntry> {
+    session::require(conn, &[])?;
     Ok(conn.query_row(
         &format!("SELECT {STOCK_COLUMNS} FROM stock_entries WHERE id = ?1"),
         [id],
@@ -209,5 +235,15 @@ mod tests {
         let conn = signed_in_conn();
         let id = product(&conn, "CAM-1").id;
         assert!(create_stock_entry(&conn, movement(id, 0.0)).is_err());
+    }
+
+    #[test]
+    fn signed_out_stock_lookups_are_refused() {
+        let conn = signed_in_conn();
+        let id = product(&conn, "CAM-1").id;
+        let entry = create_stock_entry(&conn, movement(id, 3.0)).unwrap();
+        crate::sign_out(&conn).unwrap();
+        assert!(current_stock_for_product(&conn, id).is_err());
+        assert!(get_stock_entry(&conn, entry.id).is_err());
     }
 }

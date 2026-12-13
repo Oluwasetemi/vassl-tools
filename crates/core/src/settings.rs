@@ -16,22 +16,105 @@ pub struct AppSettings {
     pub quotations_validity_days: String,
 }
 
+/// USD→JMD rate used until an administrator sets one. The previous app's schema defaulted to
+/// 156, which it also used to mean "use the configured rate"; imports translate that sentinel.
+pub const DEFAULT_EXCHANGE_RATE_JMD: f64 = 157.5;
+/// GCT, in percent, until one is set.
+pub const DEFAULT_GCT_PERCENT: f64 = 15.0;
+/// How many days a quotation stays valid, until a default is set.
+pub const DEFAULT_VALIDITY_DAYS: i64 = 30;
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
             pricebook_currency: "USD".into(),
-            pricebook_usd_to_jmd_rate: "157.50".into(),
+            pricebook_usd_to_jmd_rate: format!("{DEFAULT_EXCHANGE_RATE_JMD:.2}"),
             pricebook_default_margin: "30".into(),
             quotations_prefix: "VASSL".into(),
-            quotations_tax_rate: "15.0".into(),
+            quotations_tax_rate: format!("{DEFAULT_GCT_PERCENT:.1}"),
             quotations_notes_template: String::new(),
-            quotations_validity_days: "30".into(),
+            quotations_validity_days: DEFAULT_VALIDITY_DAYS.to_string(),
         }
     }
 }
 
+/// The Settings pages that edit shared defaults. Each saves only its own fields, so a half-typed
+/// value on one page never blocks, or slips in with, a save on another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsGroup {
+    PriceBook,
+    Quotations,
+}
+
 impl AppSettings {
+    /// The saved exchange rate, or [`DEFAULT_EXCHANGE_RATE_JMD`] if it is not a positive number.
+    #[must_use]
+    pub fn exchange_rate_jmd(&self) -> f64 {
+        parse_number(&self.pricebook_usd_to_jmd_rate)
+            .filter(|rate| *rate > 0.0)
+            .unwrap_or(DEFAULT_EXCHANGE_RATE_JMD)
+    }
+
+    /// The saved GCT percentage, or [`DEFAULT_GCT_PERCENT`] if it is unreadable or negative.
+    #[must_use]
+    pub fn gct_percent(&self) -> f64 {
+        parse_number(&self.quotations_tax_rate)
+            .filter(|gct| *gct >= 0.0)
+            .unwrap_or(DEFAULT_GCT_PERCENT)
+    }
+
+    /// The saved validity in days, or [`DEFAULT_VALIDITY_DAYS`] if it is not a positive number.
+    #[must_use]
+    pub fn validity_days(&self) -> i64 {
+        self.quotations_validity_days
+            .trim()
+            .parse()
+            .ok()
+            .filter(|days| *days > 0)
+            .unwrap_or(DEFAULT_VALIDITY_DAYS)
+    }
+
+    /// `self` with `group`'s fields taken from `from`; every other field is kept.
+    #[must_use]
+    pub fn with_group(&self, group: SettingsGroup, from: &AppSettings) -> AppSettings {
+        let mut merged = self.clone();
+        match group {
+            SettingsGroup::PriceBook => {
+                merged.pricebook_currency = from.pricebook_currency.clone();
+                merged.pricebook_usd_to_jmd_rate = from.pricebook_usd_to_jmd_rate.clone();
+                merged.pricebook_default_margin = from.pricebook_default_margin.clone();
+            }
+            SettingsGroup::Quotations => {
+                merged.quotations_prefix = from.quotations_prefix.clone();
+                merged.quotations_tax_rate = from.quotations_tax_rate.clone();
+                merged.quotations_notes_template = from.quotations_notes_template.clone();
+                merged.quotations_validity_days = from.quotations_validity_days.clone();
+            }
+        }
+        merged
+    }
+
+    /// Whether `group`'s fields are the same in both.
+    #[must_use]
+    pub fn group_eq(&self, group: SettingsGroup, other: &AppSettings) -> bool {
+        self.with_group(group, other) == *self
+    }
+
+    /// Checks only `group`'s fields.
+    ///
+    /// # Errors
+    ///
+    /// Fails when one of the group's values is missing, out of range or not finite.
+    pub fn validate_group(&self, group: SettingsGroup) -> Result<(), InputError> {
+        // Validate a copy whose other fields are the built-in defaults, which always pass.
+        AppSettings::default().with_group(group, self).validate()
+    }
+
     /// Checks every default the way the forms that use them would.
+    ///
+    /// # Errors
+    ///
+    /// Fails when a value is missing, out of range or not finite.
     pub fn validate(&self) -> Result<(), InputError> {
         let number = |text: &str| text.trim().parse::<f64>().ok().filter(|v| v.is_finite());
         if self.pricebook_currency.trim().is_empty() {
@@ -68,13 +151,51 @@ impl AppSettings {
     }
 }
 
+fn parse_number(text: &str) -> Option<f64> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn a_group_is_checked_and_merged_without_the_other() {
+        let draft = AppSettings {
+            pricebook_usd_to_jmd_rate: "abc".into(),
+            quotations_tax_rate: "16".into(),
+            ..AppSettings::default()
+        };
+        assert!(draft.validate_group(SettingsGroup::PriceBook).is_err());
+        assert_eq!(draft.validate_group(SettingsGroup::Quotations), Ok(()));
+
+        let saved = AppSettings::default();
+        let merged = saved.with_group(SettingsGroup::Quotations, &draft);
+        assert_eq!(merged.quotations_tax_rate, "16");
+        assert_eq!(
+            merged.pricebook_usd_to_jmd_rate,
+            saved.pricebook_usd_to_jmd_rate
+        );
+        assert!(merged.group_eq(SettingsGroup::PriceBook, &saved));
+        assert!(!merged.group_eq(SettingsGroup::Quotations, &saved));
+    }
+
+    #[test]
     fn defaults_are_valid() {
         assert_eq!(AppSettings::default().validate(), Ok(()));
+        assert_eq!(AppSettings::default().pricebook_usd_to_jmd_rate, "157.50");
+        let unreadable = AppSettings {
+            pricebook_usd_to_jmd_rate: "0".into(),
+            quotations_tax_rate: "inf".into(),
+            quotations_validity_days: "-3".into(),
+            ..AppSettings::default()
+        };
+        assert_eq!(unreadable.exchange_rate_jmd(), DEFAULT_EXCHANGE_RATE_JMD);
+        assert_eq!(unreadable.gct_percent(), DEFAULT_GCT_PERCENT);
+        assert_eq!(unreadable.validity_days(), DEFAULT_VALIDITY_DAYS);
     }
 
     #[test]
