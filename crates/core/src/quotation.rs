@@ -43,6 +43,7 @@ impl QuotationStatus {
     pub const ALL: [Self; 4] = [Self::Draft, Self::Sent, Self::Accepted, Self::Rejected];
 
     /// The value stored in the database.
+    #[must_use]
     pub fn slug(self) -> &'static str {
         match self {
             Self::Draft => "draft",
@@ -52,10 +53,12 @@ impl QuotationStatus {
         }
     }
 
+    #[must_use]
     pub fn from_slug(slug: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|status| status.slug() == slug)
     }
 
+    #[must_use]
     pub fn label(self) -> &'static str {
         match self {
             Self::Draft => "Draft",
@@ -66,6 +69,7 @@ impl QuotationStatus {
     }
 
     /// Accepted quotations have taken their products out of stock.
+    #[must_use]
     pub fn holds_stock(self) -> bool {
         self == Self::Accepted
     }
@@ -97,17 +101,20 @@ pub struct NewQuotationItem {
 
 impl NewQuotationItem {
     /// The line total in US dollars, after the line discount.
+    #[must_use]
     pub fn total_usd(&self) -> f64 {
         line_total(self.quantity, self.unit_price_usd, self.discount_percent)
     }
 }
 
 /// Rounds to whole cents.
+#[must_use]
 pub fn round_cents(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
 }
 
 /// `quantity × unit price`, less the line discount, rounded to cents.
+#[must_use]
 pub fn line_total(quantity: f64, unit_price_usd: f64, discount_percent: f64) -> f64 {
     let discount = discount_percent.clamp(0.0, 100.0);
     round_cents(quantity * unit_price_usd * (1.0 - discount / 100.0))
@@ -138,6 +145,9 @@ pub struct LineItemInput<'a> {
 }
 
 impl LineItemInput<'_> {
+    /// # Errors
+    ///
+    /// Fails when the description is blank or a number is missing, out of range or not finite.
     pub fn validate(&self, quotation_id: i64) -> Result<NewQuotationItem, LineItemError> {
         let description = self.description.trim();
         if description.is_empty() {
@@ -197,6 +207,7 @@ pub struct QuotationTotals {
 
 impl QuotationTotals {
     /// Totals for `items` under the quotation's discount, GCT and exchange rate.
+    #[must_use]
     pub fn compute(quotation: &Quotation, items: &[QuotationItem]) -> Self {
         let subtotal_usd = round_cents(items.iter().map(|item| item.total_usd).sum());
         let discount_percent = quotation.discount_percent.clamp(0.0, 100.0);

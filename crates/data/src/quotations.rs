@@ -1,5 +1,6 @@
 use anyhow::{Context as _, Result};
 use rusqlite::{params, Connection};
+use vassl_tools_core::Validate as _;
 use vassl_tools_core::{
     NewQuotation, NewQuotationItem, Permission, Quotation, QuotationItem, QuotationStatus,
 };
@@ -16,7 +17,14 @@ const QUOTATION_COLUMNS: &str = "id, project_id, reference_number, status, notes
 const ITEM_COLUMNS: &str = "id, quotation_id, product_id, description, quantity, unit, \
      unit_price_usd, discount_percent, total_usd";
 
+/// Needs the Quotations permission (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, or the database cannot be read or
+/// written.
 pub fn list_quotations(conn: &Connection) -> Result<Vec<Quotation>> {
+    session::require(conn, &[Permission::Quotations])?;
     let mut stmt = conn.prepare(&format!(
         "SELECT {QUOTATION_COLUMNS} FROM quotations ORDER BY updated_at DESC, id DESC"
     ))?;
@@ -39,9 +47,14 @@ pub(crate) fn list_quotations_for_project(
     Ok(rows)
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn create_quotation(conn: &Connection, quote: NewQuotation) -> Result<Quotation> {
     write(conn, |conn| {
         let author = session::require(conn, &[Permission::Quotations])?;
+        quote.validate()?;
         let now = chrono::Utc::now().to_rfc3339();
         conn.execute(
             "INSERT INTO quotations (project_id, reference_number, status, notes, quotation_date, \
@@ -81,9 +94,14 @@ pub fn create_quotation(conn: &Connection, quote: NewQuotation) -> Result<Quotat
     })
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn update_quotation(conn: &Connection, id: i64, quote: NewQuotation) -> Result<Quotation> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Quotations])?;
+        quote.validate()?;
         let old = get_quotation(conn, id)?;
         let now = chrono::Utc::now().to_rfc3339();
         conn.execute(
@@ -115,12 +133,27 @@ pub fn update_quotation(conn: &Connection, id: i64, quote: NewQuotation) -> Resu
     })
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, `id` does not exist, or the
+/// database cannot be read or written.
 pub fn delete_quotation(conn: &Connection, id: i64) -> Result<()> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Quotations, Permission::Delete])?;
         let old = get_quotation(conn, id)?;
         if old.status.holds_stock() {
             move_items_stock(conn, &old, StockMove::Return, "deleted")?;
+        }
+        // Cascaded lines leave the table with the quotation; record each so history stays whole.
+        for item in list_quotation_items(conn, id)? {
+            log_audit(
+                conn,
+                "quotation_items",
+                item.id,
+                "delete",
+                Some(&item),
+                None::<&QuotationItem>,
+            )?;
         }
         conn.execute("DELETE FROM quotations WHERE id = ?1", [id])?;
         log_audit(
@@ -135,7 +168,14 @@ pub fn delete_quotation(conn: &Connection, id: i64) -> Result<()> {
     })
 }
 
+/// Needs the Quotations permission (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, `id` does not exist, or the
+/// database cannot be read.
 pub fn get_quotation(conn: &Connection, id: i64) -> Result<Quotation> {
+    session::require(conn, &[Permission::Quotations])?;
     Ok(conn.query_row(
         &format!("SELECT {QUOTATION_COLUMNS} FROM quotations WHERE id = ?1"),
         [id],
@@ -147,8 +187,28 @@ pub fn get_quotation(conn: &Connection, id: i64) -> Result<Quotation> {
 ///
 /// Numbers continue from the highest one in use this year, so deleting a quotation never makes
 /// the next proposal collide with one that still exists.
+/// The business keeps Jamaica time, UTC−5 all year (no daylight saving). Quote numbers follow
+/// its calendar, not UTC (which turns the year at 7 pm on 31 December) nor whatever time zone a
+/// particular computer is set to.
+const BUSINESS_UTC_OFFSET_SECS: i32 = -5 * 3600;
+
+/// The business's calendar year at `now`.
+fn business_year(now: chrono::DateTime<chrono::Utc>) -> i32 {
+    use chrono::Datelike as _;
+    let offset = chrono::FixedOffset::east_opt(BUSINESS_UTC_OFFSET_SECS).expect("valid offset");
+    now.with_timezone(&offset).year()
+}
+
+/// The next free quotation number for this business year, such as `VASSL-2026-0042`.
+/// Needs the Quotations permission (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the year's sequence is exhausted,
+/// or the database cannot be read.
 pub fn next_quotation_reference(conn: &Connection) -> Result<String> {
-    let year = chrono::Utc::now().format("%Y").to_string();
+    session::require(conn, &[Permission::Quotations])?;
+    let year = business_year(chrono::Utc::now());
     let prefix_setting = crate::get_setting(conn, "quotations.prefix")?
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| "VASSL".into());
@@ -210,6 +270,11 @@ fn reference_sequence(prefix: &str, reference: &str) -> Option<u32> {
 
 /// Changes only the status, taking stock out on acceptance and putting it back when an accepted
 /// quotation is reopened or rejected.
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, `id` does not exist, the quote's
+/// values are invalid, or the database cannot be read or written.
 pub fn set_quotation_status(
     conn: &Connection,
     id: i64,
@@ -250,10 +315,34 @@ impl StockMove {
     }
 }
 
+/// Keeps stock in step with an edit: accepting takes the lines' stock for the project,
+/// reopening gives it back to the project it was taken for, and moving an accepted quotation to
+/// another project moves its stock with it.
 fn sync_stock_on_status_change(conn: &Connection, old: &Quotation, new: &Quotation) -> Result<()> {
+    // Stock already taken was booked to the old project, whatever the edit changed.
+    let as_booked = Quotation {
+        project_id: old.project_id,
+        ..new.clone()
+    };
     match (old.status.holds_stock(), new.status.holds_stock()) {
         (false, true) => move_items_stock(conn, new, StockMove::Take, "accepted"),
-        (true, false) => move_items_stock(conn, new, StockMove::Return, "reopened"),
+        (true, false) => {
+            let reason = if new.status == QuotationStatus::Rejected {
+                "rejected"
+            } else {
+                "reopened"
+            };
+            move_items_stock(conn, &as_booked, StockMove::Return, reason)
+        }
+        (true, true) if old.project_id != new.project_id => {
+            move_items_stock(
+                conn,
+                &as_booked,
+                StockMove::Return,
+                "moved to another project",
+            )?;
+            move_items_stock(conn, new, StockMove::Take, "moved from another project")
+        }
         _ => Ok(()),
     }
 }
@@ -299,9 +388,14 @@ fn touch(conn: &Connection, quotation_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn add_quotation_item(conn: &Connection, item: NewQuotationItem) -> Result<QuotationItem> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Quotations])?;
+        item.validate()?;
         let quotation = get_quotation(conn, item.quotation_id)?;
         conn.execute(
             &format!(
@@ -336,6 +430,10 @@ pub fn add_quotation_item(conn: &Connection, item: NewQuotationItem) -> Result<Q
     })
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn update_quotation_item(
     conn: &Connection,
     id: i64,
@@ -343,6 +441,7 @@ pub fn update_quotation_item(
 ) -> Result<QuotationItem> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Quotations])?;
+        item.validate()?;
         let old = get_quotation_item(conn, id)?;
         let quotation = get_quotation(conn, old.quotation_id)?;
         conn.execute(
@@ -377,6 +476,10 @@ pub fn update_quotation_item(
     })
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, or the database cannot be read or
+/// written.
 pub fn delete_quotation_item(conn: &Connection, id: i64) -> Result<()> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Quotations, Permission::Delete])?;
@@ -399,7 +502,25 @@ pub fn delete_quotation_item(conn: &Connection, id: i64) -> Result<()> {
     })
 }
 
+/// Every quotation line that links to `product_id`, for audit records when it is deleted.
+pub(crate) fn items_for_product(conn: &Connection, product_id: i64) -> Result<Vec<QuotationItem>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {ITEM_COLUMNS} FROM quotation_items WHERE product_id = ?1 ORDER BY id"
+    ))?;
+    let items = stmt
+        .query_map([product_id], quotation_item_from_row)?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(items)
+}
+
+/// Needs the Quotations permission (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, or the database cannot be read or
+/// written.
 pub fn list_quotation_items(conn: &Connection, quotation_id: i64) -> Result<Vec<QuotationItem>> {
+    session::require(conn, &[Permission::Quotations])?;
     let mut stmt = conn.prepare(&format!(
         "SELECT {ITEM_COLUMNS} FROM quotation_items WHERE quotation_id = ?1 ORDER BY id"
     ))?;
@@ -409,7 +530,14 @@ pub fn list_quotation_items(conn: &Connection, quotation_id: i64) -> Result<Vec<
     Ok(rows)
 }
 
+/// Needs the Quotations permission (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, `id` does not exist, or the
+/// database cannot be read.
 pub fn get_quotation_item(conn: &Connection, id: i64) -> Result<QuotationItem> {
+    session::require(conn, &[Permission::Quotations])?;
     Ok(conn.query_row(
         &format!("SELECT {ITEM_COLUMNS} FROM quotation_items WHERE id = ?1"),
         [id],
@@ -509,12 +637,70 @@ mod tests {
     }
 
     #[test]
+    fn quote_numbers_turn_the_year_at_midnight_in_jamaica_not_utc() {
+        let at = |text: &str| text.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+        // 8 pm on 31 December in Kingston is already 1 January in UTC.
+        assert_eq!(business_year(at("2027-01-01T01:00:00Z")), 2026);
+        assert_eq!(business_year(at("2027-01-01T05:00:00Z")), 2027);
+    }
+
+    #[test]
     fn next_quotation_reference_checks_u32_overflow() {
         let conn = signed_in();
-        let year = chrono::Utc::now().format("%Y");
+        let year = business_year(chrono::Utc::now());
         create_quotation(&conn, quote(&conn, format!("VASSL-{year}-{}", u32::MAX))).unwrap();
         let err = next_quotation_reference(&conn).unwrap_err();
         assert!(err.to_string().contains("overflowed"), "{err:#}");
+    }
+
+    #[test]
+    fn reading_quotations_needs_the_quotations_permission() {
+        let conn = signed_in();
+        let seeded = create_quotation(&conn, quote(&conn, "R-0".into())).unwrap();
+        let seeded_item = add_quotation_item(&conn, line(seeded.id, None, 1.0)).unwrap();
+        crate::create_user(
+            &conn,
+            &crate::NewUser {
+                username: "storekeeper".into(),
+                password: "password1".into(),
+                is_admin: false,
+                permissions: vassl_tools_core::Permissions {
+                    inventory: true,
+                    ..Default::default()
+                },
+            },
+        )
+        .unwrap();
+        crate::sign_out(&conn).unwrap();
+        crate::sign_in(&conn, "storekeeper", "password1")
+            .unwrap()
+            .unwrap();
+        crate::change_own_password(&conn, "password1", "storekeep1").unwrap();
+        // Lookup lists stay readable; quotations and single quotation helpers do not.
+        assert!(crate::list_products(&conn).is_ok());
+        assert!(list_quotations(&conn).is_err());
+        assert!(get_quotation(&conn, seeded.id).is_err());
+        assert!(get_quotation_item(&conn, seeded_item.id).is_err());
+        assert!(next_quotation_reference(&conn).is_err());
+        crate::sign_out(&conn).unwrap();
+        assert!(crate::list_products(&conn).is_err());
+        assert!(get_quotation(&conn, seeded.id).is_err());
+        assert!(get_quotation_item(&conn, seeded_item.id).is_err());
+        assert!(next_quotation_reference(&conn).is_err());
+    }
+
+    #[test]
+    fn invalid_records_are_refused_without_a_form() {
+        let conn = signed_in();
+        let mut bad_quote = quote(&conn, "R-9".into());
+        bad_quote.exchange_rate_jmd = f64::INFINITY;
+        let err = create_quotation(&conn, bad_quote).unwrap_err();
+        assert_eq!(err.to_string(), "Exchange rate must be greater than 0.");
+
+        let q = create_quotation(&conn, quote(&conn, "R-10".into())).unwrap();
+        let err = add_quotation_item(&conn, line(q.id, None, 0.0)).unwrap_err();
+        assert_eq!(err.to_string(), "Quantity must be a number greater than 0.");
+        assert!(list_quotation_items(&conn, q.id).unwrap().is_empty());
     }
 
     #[test]
@@ -556,7 +742,7 @@ mod tests {
     fn reference_prefix_is_matched_literally() {
         let conn = signed_in();
         set_setting(&conn, "quotations.prefix", "Q_").unwrap();
-        let year = chrono::Utc::now().format("%Y");
+        let year = business_year(chrono::Utc::now());
         // `QX-…` would match `Q_-…` under LIKE.
         create_quotation(&conn, quote(&conn, format!("QX-{year}-0042"))).unwrap();
         assert_eq!(
@@ -662,6 +848,103 @@ mod tests {
 
         set_quotation_status(&conn, q.id, QuotationStatus::Sent).unwrap();
         assert_eq!(current_stock_for_product(&conn, camera).unwrap(), 10.0);
+
+        set_quotation_status(&conn, q.id, QuotationStatus::Accepted).unwrap();
+        set_quotation_status(&conn, q.id, QuotationStatus::Rejected).unwrap();
+        let last_note = crate::list_stock_entries_for_product(&conn, camera)
+            .unwrap()
+            .into_iter()
+            .next()
+            .and_then(|entry| entry.notes)
+            .unwrap_or_default();
+        assert!(last_note.contains("rejected"), "{last_note}");
+    }
+
+    /// Net quantity of `product` booked against `project` by stock movements.
+    fn booked_to(conn: &Connection, product: i64, project: i64) -> f64 {
+        conn.query_row(
+            "SELECT COALESCE(SUM(quantity), 0) FROM stock_entries \
+             WHERE product_id = ?1 AND project_id = ?2",
+            [product, project],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn moving_or_reopening_an_accepted_quotation_settles_stock_with_the_right_project() {
+        let conn = signed_in();
+        let camera = product(&conn, "CAM-1").id;
+        restock(&conn, camera, 10.0);
+        let first = project(&conn, "First site").id;
+        let second = project(&conn, "Second site").id;
+        let mut new = quote(&conn, "R-1".into());
+        new.project_id = first;
+        let q = create_quotation(&conn, new.clone()).unwrap();
+        add_quotation_item(&conn, line(q.id, Some(camera), 3.0)).unwrap();
+        set_quotation_status(&conn, q.id, QuotationStatus::Accepted).unwrap();
+        assert_eq!(booked_to(&conn, camera, first), -3.0);
+
+        // Moved while accepted: the stock moves too, and on hand is unchanged.
+        let mut moved = new.clone();
+        moved.status = QuotationStatus::Accepted;
+        moved.project_id = second;
+        update_quotation(&conn, q.id, moved.clone()).unwrap();
+        assert_eq!(booked_to(&conn, camera, first), 0.0);
+        assert_eq!(booked_to(&conn, camera, second), -3.0);
+        assert_eq!(current_stock_for_product(&conn, camera).unwrap(), 7.0);
+
+        // Reopened and moved back in one edit: the second site, which was debited, is credited.
+        let mut reopened = moved;
+        reopened.status = QuotationStatus::Sent;
+        reopened.project_id = first;
+        update_quotation(&conn, q.id, reopened).unwrap();
+        assert_eq!(booked_to(&conn, camera, second), 0.0);
+        assert_eq!(booked_to(&conn, camera, first), 0.0);
+        assert_eq!(current_stock_for_product(&conn, camera).unwrap(), 10.0);
+    }
+
+    fn audited(conn: &Connection, table: &str, action: &str) -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM audit_log WHERE table_name = ?1 AND action = ?2",
+            [table, action],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn deletes_record_the_linked_rows_they_remove_or_unlink() {
+        let conn = signed_in();
+        let camera = product(&conn, "CAM-1").id;
+        restock(&conn, camera, 2.0);
+        crate::create_price_entry(
+            &conn,
+            vassl_tools_core::NewPriceEntry {
+                product_id: camera,
+                quantity: 1.0,
+                cost_price_usd: 10.0,
+                markup_percent: 25.0,
+                effective_date: "2026-12-01".into(),
+                notes: None,
+                currency: "USD".into(),
+            },
+        )
+        .unwrap();
+        let site = project(&conn, "Site");
+        let mut new = quote(&conn, "R-1".into());
+        new.project_id = site.id;
+        let q = create_quotation(&conn, new).unwrap();
+        add_quotation_item(&conn, line(q.id, Some(camera), 1.0)).unwrap();
+        add_quotation_item(&conn, line(q.id, None, 1.0)).unwrap();
+
+        crate::delete_product(&conn, camera).unwrap();
+        assert_eq!(audited(&conn, "price_book_entries", "delete"), 1);
+        assert_eq!(audited(&conn, "stock_entries", "delete"), 1);
+        assert_eq!(audited(&conn, "quotation_items", "update"), 1);
+
+        delete_project(&conn, site.id).unwrap();
+        assert_eq!(audited(&conn, "quotation_items", "delete"), 2);
     }
 
     #[test]
@@ -671,11 +954,13 @@ mod tests {
         restock(&conn, camera, 4.0);
         let q = create_quotation(&conn, quote(&conn, "R-1".into())).unwrap();
         add_quotation_item(&conn, line(q.id, Some(camera), 4.0)).unwrap();
+        add_quotation_item(&conn, line(q.id, None, 1.0)).unwrap();
         set_quotation_status(&conn, q.id, QuotationStatus::Accepted).unwrap();
         assert_eq!(current_stock_for_product(&conn, camera).unwrap(), 0.0);
 
         delete_quotation(&conn, q.id).unwrap();
         assert_eq!(current_stock_for_product(&conn, camera).unwrap(), 4.0);
+        assert_eq!(audited(&conn, "quotation_items", "delete"), 2);
     }
 
     #[test]

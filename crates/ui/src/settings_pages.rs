@@ -61,6 +61,7 @@ pub(crate) enum Control {
     Version,
     Updates,
     DataFile,
+    Logs,
     AddUser,
     /// Expands to one row per account.
     Users,
@@ -105,7 +106,16 @@ impl SettingsPage {
 
     /// Whether the page edits saved workspace defaults, so it offers Save and Restore defaults.
     pub fn edits_defaults(self) -> bool {
-        matches!(self, Self::PriceBook | Self::Quotations)
+        self.group().is_some()
+    }
+
+    /// The saved defaults this page edits; Save checks and writes only these.
+    pub fn group(self) -> Option<vassl_tools_core::SettingsGroup> {
+        match self {
+            Self::PriceBook => Some(vassl_tools_core::SettingsGroup::PriceBook),
+            Self::Quotations => Some(vassl_tools_core::SettingsGroup::Quotations),
+            _ => None,
+        }
     }
 
     pub fn sections(self) -> Vec<Section> {
@@ -215,6 +225,11 @@ impl SettingsPage {
                         "Data file",
                         "Everything is saved in this SQLite file on this computer.",
                         Control::DataFile,
+                    ),
+                    row(
+                        "Logs",
+                        "What the app did and any errors, one file a day for two weeks. Send these when reporting a problem.",
+                        Control::Logs,
                     ),
                 ],
             }],

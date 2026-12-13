@@ -9,6 +9,7 @@ mod sidebar;
 mod tables;
 
 pub(crate) use sidebar::render as sidebar;
+pub(crate) use tables::TABLE_PAGE;
 
 use gpui::{
     div, prelude::*, px, AnyElement, ClickEvent, Context, FontWeight, SharedString, Window,
@@ -36,7 +37,7 @@ use crate::{
 
 /// What every view reads while rendering, borrowed from [`RootView`].
 pub(crate) struct ViewCtx<'a> {
-    pub theme: Theme,
+    pub theme: &'a Theme,
     pub user: &'a AuthUser,
     pub data: &'a Workspace,
     pub selection: Selection,
@@ -54,6 +55,19 @@ pub(crate) struct ViewCtx<'a> {
     pub save: SaveState,
     /// Narrow window: the detail panel goes under the table instead of beside it.
     pub compact: bool,
+    /// A modal form or search palette currently covers the workspace.
+    pub overlay_open: bool,
+    /// How many rows each table shows before "Show more"; sections not listed use the default.
+    pub table_limits: &'a std::collections::HashMap<Section, usize>,
+}
+
+impl ViewCtx<'_> {
+    pub fn row_limit(&self, section: Section) -> usize {
+        self.table_limits
+            .get(&section)
+            .copied()
+            .unwrap_or(tables::TABLE_PAGE)
+    }
 }
 
 pub(crate) fn section_icon(section: Section) -> IconName {
@@ -106,7 +120,14 @@ pub(crate) fn main_content(
                 .gap_4()
                 .p(px(24.))
                 .overflow_y_scrollbar()
-                .child(page_header(theme, section, v.user, v.save, cx))
+                .child(page_header(
+                    theme,
+                    section,
+                    v.user,
+                    v.save,
+                    v.overlay_open,
+                    cx,
+                ))
                 .when(!metrics.is_empty(), |this| {
                     this.child(
                         div()
@@ -125,10 +146,11 @@ pub(crate) fn main_content(
 }
 
 fn page_header(
-    theme: Theme,
+    theme: &Theme,
     section: Section,
     user: &AuthUser,
     save: SaveState,
+    overlay_open: bool,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
     let saving = save.is_saving() && section == Section::Settings;
@@ -156,6 +178,7 @@ fn page_header(
             this.child(
                 Button::new("primary-action")
                     .info()
+                    .tab_stop(!overlay_open)
                     .icon(if section == Section::Settings {
                         IconName::Check
                     } else {
@@ -211,7 +234,7 @@ fn section_body(v: &ViewCtx<'_>, section: Section, cx: &mut Context<RootView>) -
 
 /// A rounded card with an icon, a title, optional toolbar and a body.
 fn panel(
-    theme: Theme,
+    theme: &Theme,
     title: &'static str,
     section: Section,
     toolbar: Option<AnyElement>,
@@ -305,7 +328,7 @@ fn section_metrics(section: Section, data: &Workspace) -> Vec<ViewMetric> {
             .filter(|project| project.status == status)
             .count()
     };
-    let restock = data.restock_alerts().len();
+    let restock = data.restock_count();
     match section {
         Section::Home => vec![
             metric(
@@ -345,9 +368,10 @@ fn section_metrics(section: Section, data: &Workspace) -> Vec<ViewMetric> {
             ]
         }
         Section::Pricebook => {
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
             let priced = products
                 .iter()
-                .filter(|product| data.current_price(product.id).is_some())
+                .filter(|product| data.current_price_as_of(product.id, &today).is_some())
                 .count();
             vec![
                 metric(
@@ -430,7 +454,7 @@ fn section_metrics(section: Section, data: &Workspace) -> Vec<ViewMetric> {
 
 // Shared pieces.
 
-pub(crate) fn detail_line(theme: Theme, label: &'static str, value: &str) -> impl IntoElement {
+pub(crate) fn detail_line(theme: &Theme, label: &'static str, value: &str) -> impl IntoElement {
     v_flex()
         .gap_1()
         .child(
@@ -455,7 +479,8 @@ type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static>;
 
 /// The red "are you sure" box under a Delete button.
 pub(crate) fn confirm_delete(
-    theme: Theme,
+    theme: &Theme,
+    overlay_open: bool,
     message: &'static str,
     on_confirm: Handler,
     cx: &mut Context<RootView>,
@@ -473,12 +498,14 @@ pub(crate) fn confirm_delete(
                 .child(
                     Button::new("confirm-delete")
                         .danger()
+                        .tab_stop(!overlay_open)
                         .label("Delete")
                         .on_click(on_confirm),
                 )
                 .child(
                     Button::new("cancel-delete")
                         .secondary()
+                        .tab_stop(!overlay_open)
                         .label("Keep it")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.pending_delete = None;
@@ -498,6 +525,7 @@ pub(crate) fn delete_button(
         Button::new(SharedString::from(format!("delete-{target:?}")))
             .danger()
             .ghost()
+            .tab_stop(!v.overlay_open)
             .label("Delete")
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.pending_delete = Some(target);
