@@ -57,7 +57,9 @@ if [[ "$PHASE" == "all" || "$PHASE" == "app" ]]; then
   rm -rf "$APP"
   mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
   cp "$BIN" "$APP/Contents/MacOS/$BIN_NAME"
+  # macOS 26 and later take the layered icon from Assets.car; earlier versions use the .icns.
   cp crates/desktop/assets/icons/vassl-tools.icns "$APP/Contents/Resources/vassl-tools.icns"
+  cp crates/desktop/assets/icons/Assets.car "$APP/Contents/Resources/Assets.car"
 
   cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -68,6 +70,7 @@ if [[ "$PHASE" == "all" || "$PHASE" == "app" ]]; then
   <key>CFBundleDisplayName</key><string>$APP_NAME</string>
   <key>CFBundleExecutable</key><string>$BIN_NAME</string>
   <key>CFBundleIconFile</key><string>vassl-tools</string>
+  <key>CFBundleIconName</key><string>AppIcon</string>
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>$APP_NAME</string>
