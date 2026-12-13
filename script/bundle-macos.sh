@@ -104,15 +104,29 @@ if [[ "$PHASE" == "all" || "$PHASE" == "package" ]]; then
   ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
   (cd "$DIST" && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
 
-  STAGING="$(mktemp -d)"
-  cp -R "$APP" "$STAGING/"
-  ln -s /Applications "$STAGING/Applications"
+  # dmgbuild writes the window layout itself, so no Finder session is needed on CI.
+  VENV="target/dmg-venv"
+  REQUIREMENTS="script/dmg-requirements.txt"
+  if ! cmp -s "$REQUIREMENTS" "$VENV/requirements.txt"; then
+    rm -rf "$VENV"
+    python3 -m venv "$VENV"
+    "$VENV/bin/pip" install --quiet --disable-pip-version-check --require-hashes -r "$REQUIREMENTS"
+    cp "$REQUIREMENTS" "$VENV/requirements.txt"
+  fi
+  built=""
   for attempt in 1 2 3; do
-    hdiutil create -volname "$APP_NAME" -srcfolder "$STAGING" -ov -format UDZO "$DMG" >/dev/null && break
-    echo "hdiutil attempt $attempt failed; retrying" >&2
+    if "$VENV/bin/dmgbuild" -s script/dmg-settings.py \
+      -D app="$APP" \
+      -D background=crates/desktop/assets/dmg/background.png \
+      -D icon="$APP/Contents/Resources/$BIN_NAME.icns" \
+      "$APP_NAME" "$DMG"; then
+      built=yes
+      break
+    fi
+    echo "dmgbuild attempt $attempt failed; retrying" >&2
     sleep 5
   done
-  rm -rf "$STAGING"
+  [[ -n "$built" ]] || { echo "Could not build $DMG" >&2; exit 1; }
 
   echo "Bundled $APP_NAME $VERSION:"
   ls -lh "$ZIP" "$ZIP.sha256" "$DMG"
