@@ -211,6 +211,7 @@ fn header(v: &ViewCtx<'_>, page: SettingsPage, cx: &mut Context<RootView>) -> im
             )
             .child(
                 Button::new("settings-save")
+                    .debug_selector(|| "settings-save".into())
                     .primary()
                     .small()
                     .tab_stop(!v.overlay_open)

@@ -756,6 +756,9 @@ fn update_dot(
                     Some((_, action)) => this.run_update_action(action, window, cx),
                     // Mid-download there is nothing to press; show the progress in Settings.
                     None => {
+                        // A search left in the box would show its own match instead.
+                        let search = this.settings_form.search.clone();
+                        search.update(cx, |input, cx| input.set_value("", window, cx));
                         this.settings_form.page = SettingsPage::About;
                         this.show(Section::Settings, window, cx);
                     }

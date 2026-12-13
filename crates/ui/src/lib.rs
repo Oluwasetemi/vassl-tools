@@ -10,6 +10,8 @@ mod nav;
 mod search;
 mod session_view;
 mod settings_pages;
+#[cfg(test)]
+mod settings_tests;
 mod theme;
 mod updates;
 mod views;
@@ -217,27 +219,33 @@ impl RootView {
                 }
             },
         ));
-        // Enter in Settings search opens the page it is showing, so the result can be reached
-        // without a mouse.
+        // Searching Settings selects the page it shows, so Save, errors and a cleared search all
+        // follow what is on screen. Enter opens that page in full, without needing a mouse.
         let settings_search = view.settings_form.search.clone();
         view._subscriptions.push(cx.subscribe_in(
             &settings_search,
             window,
             |this, search, event: &InputEvent, window, cx| {
-                if !matches!(event, InputEvent::PressEnter { .. }) {
+                let submitted = matches!(event, InputEvent::PressEnter { .. });
+                if !submitted && !matches!(event, InputEvent::Change) {
                     return;
                 }
                 let Some(user) = &this.session else {
                     return;
                 };
                 let query = search.read(cx).value().to_string();
-                if let Some(page) =
-                    settings_pages::shown_page(this.settings_form.page, &query, user)
-                {
+                let Some(page) = settings_pages::shown_page(this.settings_form.page, &query, user)
+                else {
+                    return;
+                };
+                if page != this.settings_form.page {
                     this.settings_form.page = page;
-                    search.update(cx, |input, cx| input.set_value("", window, cx));
-                    cx.notify();
+                    this.settings_form.state.error = None;
                 }
+                if submitted {
+                    search.update(cx, |input, cx| input.set_value("", window, cx));
+                }
+                cx.notify();
             },
         ));
         view.schedule_update_check(window, cx);
