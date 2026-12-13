@@ -4,6 +4,7 @@ use gpui_component::{
     input::{Input, InputState},
     select::Select,
 };
+use vassl_tools_core::Validate as _;
 use vassl_tools_core::{NewQuotation, Quotation, QuotationStatus};
 use vassl_tools_data::{
     create_quotation, delete_quotation, list_quotations, next_quotation_reference,
@@ -38,6 +39,11 @@ fn status_choices() -> Vec<Choice<QuotationStatus>> {
 }
 
 impl QuotationForm {
+    /// The field that takes the keyboard when the form opens.
+    pub(crate) fn first_field(&self) -> &Entity<InputState> {
+        &self.reference
+    }
+
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
         Self {
             state: FormState::default(),
@@ -45,6 +51,7 @@ impl QuotationForm {
             status: picker(status_choices(), window, cx),
             reference: text_input("VASSL-2026-0001", window, cx),
             date: text_input("YYYY-MM-DD", window, cx),
+            // DEFAULT_EXCHANGE_RATE_JMD as text; the placeholder must be a static string.
             rate: text_input("157.50", window, cx),
             discount: text_input("0", window, cx),
             gct: text_input("15", window, cx),
@@ -80,33 +87,14 @@ impl QuotationForm {
     fn read(&self, cx: &App) -> Result<NewQuotation, String> {
         let project_id = picked(&self.project, cx).ok_or("Choose the project this is for.")?;
         let reference_number = value(&self.reference, cx);
-        if reference_number.is_empty() {
-            return Err("Enter a reference number.".into());
-        }
         let exchange_rate_jmd = number(&self.rate, "Exchange rate", cx)?;
         let discount_percent = number(&self.discount, "Discount", cx)?;
         let gct_percent = number(&self.gct, "GCT", cx)?;
-        if exchange_rate_jmd <= 0.0 {
-            return Err("Exchange rate must be greater than 0.".into());
-        }
-        if !(0.0..=100.0).contains(&discount_percent) {
-            return Err("Discount must be from 0 to 100 percent.".into());
-        }
-        if gct_percent < 0.0 {
-            return Err("GCT cannot be negative.".into());
-        }
         let validity_days = value(&self.validity, cx)
             .parse::<i64>()
-            .ok()
-            .filter(|days| *days > 0)
-            .ok_or("Validity must be a whole number of days.")?;
+            .map_err(|_| "Validity must be a whole number of days.")?;
         let quotation_date = optional(&self.date, cx);
-        if let Some(date) = &quotation_date {
-            if chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err() {
-                return Err("Quotation date must look like 2026-12-31.".into());
-            }
-        }
-        Ok(NewQuotation {
+        let quote = NewQuotation {
             project_id,
             reference_number,
             status: picked(&self.status, cx).unwrap_or(QuotationStatus::Draft),
@@ -116,10 +104,12 @@ impl QuotationForm {
             discount_percent,
             gct_percent,
             validity_days,
-        })
+        };
+        quote.validate().map_err(|err| err.to_string())?;
+        Ok(quote)
     }
 
-    pub fn render(&self, theme: Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {
+    pub fn render(&self, theme: &Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {
         let editing = self.state.is_editing();
         form_overlay(
             FormFrame {

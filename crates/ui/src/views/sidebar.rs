@@ -26,6 +26,7 @@ use crate::{
     app::{AppState, Section},
     forms::user_role,
     nav::{self, BadgeTone, NavBadge, SidebarGroup},
+    settings_pages::SettingsPage,
     theme::Theme,
     updates::{UpdateAction, UpdateStatus},
     RootView,
@@ -70,7 +71,7 @@ pub(crate) fn render(
         .bg(theme.sidebar_bg)
         .border_r_1()
         .border_color(theme.border)
-        .child(header(theme, collapsed, cx))
+        .child(header(theme, collapsed, v.overlay_open, cx))
         .child(quick_actions(v, collapsed, &root, window))
         .child(body)
         .child(footer(v, collapsed, &root, cx))
@@ -79,10 +80,16 @@ pub(crate) fn render(
 
 // ---- header -------------------------------------------------------------------------------
 
-fn header(theme: Theme, collapsed: bool, cx: &mut Context<RootView>) -> impl IntoElement {
+fn header(
+    theme: &Theme,
+    collapsed: bool,
+    overlay_open: bool,
+    cx: &mut Context<RootView>,
+) -> impl IntoElement {
     let toggle = Button::new("sidebar-toggle")
         .ghost()
         .small()
+        .tab_stop(!overlay_open)
         .icon(if collapsed {
             IconName::PanelLeftOpen
         } else {
@@ -148,7 +155,7 @@ fn header(theme: Theme, collapsed: bool, cx: &mut Context<RootView>) -> impl Int
 }
 
 /// The brand mark: a monogram on an accent gradient.
-fn logo(theme: Theme) -> impl IntoElement {
+fn logo(theme: &Theme) -> impl IntoElement {
     div()
         .flex()
         .flex_shrink_0()
@@ -181,7 +188,7 @@ fn quick_actions(
         .filter(|section| *section != Section::Settings)
         .filter_map(|section| primary_action(section, v.user).map(|label| (section, label)))
         .collect();
-    let new_button = new_menu(theme, collapsed, creatable, root.clone());
+    let new_button = new_menu(theme, collapsed, v.overlay_open, creatable, root.clone());
 
     let search_root = root.clone();
     let open_search = move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut gpui::App| {
@@ -198,6 +205,7 @@ fn quick_actions(
             .child(
                 Button::new("sidebar-search")
                     .ghost()
+                    .tab_stop(!v.overlay_open)
                     .icon(IconName::Search)
                     .tooltip_with_action("Search", &OpenSearch, None)
                     .on_click(open_search),
@@ -237,12 +245,14 @@ fn quick_actions(
 
 /// "New" opens a menu of every record the user may create, wherever they are.
 fn new_menu(
-    theme: Theme,
+    theme: &Theme,
     collapsed: bool,
+    overlay_open: bool,
     creatable: Vec<(Section, &'static str)>,
     root: WeakEntity<RootView>,
 ) -> impl IntoElement {
     let button = Button::new("sidebar-new")
+        .tab_stop(!overlay_open)
         .icon(IconName::Plus)
         .tooltip_with_action("New record", &NewRecord, None);
     let button = if collapsed {
@@ -322,7 +332,7 @@ fn nav_list(
 }
 
 fn group_heading(
-    theme: Theme,
+    theme: &Theme,
     group: SidebarGroup,
     folded: bool,
     cx: &mut Context<RootView>,
@@ -356,7 +366,7 @@ fn group_heading(
 }
 
 fn nav_row(
-    theme: Theme,
+    theme: &Theme,
     section: Section,
     active: bool,
     badge: Option<NavBadge>,
@@ -452,7 +462,7 @@ fn nav_row(
         .into_any_element()
 }
 
-fn badge_pill(theme: Theme, badge: NavBadge) -> Stateful<Div> {
+fn badge_pill(theme: &Theme, badge: NavBadge) -> Stateful<Div> {
     let color = badge_color(theme, badge.tone);
     div()
         .id("nav-badge")
@@ -470,7 +480,7 @@ fn badge_pill(theme: Theme, badge: NavBadge) -> Stateful<Div> {
         .child(nav::badge_text(badge.count))
 }
 
-fn badge_color(theme: Theme, tone: BadgeTone) -> Hsla {
+fn badge_color(theme: &Theme, tone: BadgeTone) -> Hsla {
     match tone {
         BadgeTone::Neutral => theme.muted_strong,
         BadgeTone::Warning => theme.bright_yellow,
@@ -553,7 +563,7 @@ struct RecentRow {
     active: bool,
 }
 
-fn recent_row(theme: Theme, row: RecentRow, cx: &mut Context<RootView>) -> impl IntoElement {
+fn recent_row(theme: &Theme, row: RecentRow, cx: &mut Context<RootView>) -> impl IntoElement {
     let id = row.id;
     v_flex()
         .id(SharedString::from(format!("recent-quotation-{id}")))
@@ -607,7 +617,7 @@ fn recent_row(theme: Theme, row: RecentRow, cx: &mut Context<RootView>) -> impl 
         )
 }
 
-fn status_color(theme: Theme, status: QuotationStatus) -> Hsla {
+fn status_color(theme: &Theme, status: QuotationStatus) -> Hsla {
     match status {
         QuotationStatus::Draft => theme.bright_yellow,
         QuotationStatus::Sent => theme.bright_blue,
@@ -630,8 +640,12 @@ fn footer(
         .p(px(10.))
         .border_t_1()
         .border_color(theme.border)
-        .when(!collapsed, |this| {
-            this.children(update_card(theme, v.updates, cx))
+        .map(|this| {
+            if collapsed {
+                this.children(update_dot(theme, v.updates, v.overlay_open, cx))
+            } else {
+                this.children(update_card(theme, v.updates, v.overlay_open, cx))
+            }
         })
         .child(account_menu(v, collapsed, root.clone()))
         .when(!collapsed, |this| this.child(version_line(v, cx)))
@@ -640,8 +654,9 @@ fn footer(
 /// A card that appears only while an update needs the user: one to download, or one to restart
 /// into.
 fn update_card(
-    theme: Theme,
+    theme: &Theme,
     status: &UpdateStatus,
+    overlay_open: bool,
     cx: &mut Context<RootView>,
 ) -> Option<impl IntoElement> {
     let (title, detail) = match status {
@@ -698,12 +713,54 @@ fn update_card(
                 Button::new("sidebar-update")
                     .info()
                     .xsmall()
+                    .tab_stop(!overlay_open)
                     .w_full()
                     .label(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.run_update_action(action, window, cx);
                     }))
             })),
+    )
+}
+
+/// The collapsed rail's stand-in for [`update_card`]: an icon button that runs the same action
+/// (download, or restart into the update), with the details in its tooltip.
+fn update_dot(
+    theme: &Theme,
+    status: &UpdateStatus,
+    overlay_open: bool,
+    cx: &mut Context<RootView>,
+) -> Option<impl IntoElement> {
+    let tooltip = match status {
+        UpdateStatus::Available(update) => format!("Update available: version {}", update.version),
+        UpdateStatus::Downloading { update, percent } => {
+            format!("Downloading version {} · {percent}%", update.version)
+        }
+        UpdateStatus::Ready(download) => format!("Restart to use version {}", download.version),
+        _ => return None,
+    };
+    let action = status.action();
+    Some(
+        h_flex().justify_center().child(
+            Button::new("sidebar-update-dot")
+                .ghost()
+                .small()
+                .tab_stop(!overlay_open)
+                .icon(
+                    Icon::new(IconName::ArrowDown)
+                        .size(px(14.))
+                        .text_color(theme.accent),
+                )
+                .tooltip(tooltip)
+                .on_click(cx.listener(move |this, _, window, cx| match action {
+                    Some((_, action)) => this.run_update_action(action, window, cx),
+                    // Mid-download there is nothing to press; show the progress in Settings.
+                    None => {
+                        this.settings_form.page = SettingsPage::About;
+                        this.show(Section::Settings, window, cx);
+                    }
+                })),
+        ),
     )
 }
 
@@ -726,7 +783,10 @@ fn account_menu(v: &ViewCtx<'_>, collapsed: bool, root: WeakEntity<RootView>) ->
         .text_color(theme.accent)
         .child(nav::initials(&name));
 
-    let trigger = Button::new("account-menu").ghost().w_full();
+    let trigger = Button::new("account-menu")
+        .ghost()
+        .tab_stop(!v.overlay_open)
+        .w_full();
     let trigger = if collapsed {
         trigger.h(px(40.)).child(avatar).tooltip(name.clone())
     } else {
@@ -835,6 +895,7 @@ fn version_line(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> impl IntoElement
                 Button::new("sidebar-check-updates")
                     .ghost()
                     .xsmall()
+                    .tab_stop(!v.overlay_open)
                     .icon(IconName::RotateCw)
                     .loading(checking)
                     .tooltip_with_action("Check for updates", &CheckForUpdates, None)

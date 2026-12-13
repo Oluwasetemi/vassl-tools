@@ -25,7 +25,7 @@ pub(super) fn when(changed_at: &str) -> String {
 }
 
 fn action_tag(entry: &AuditEntry) -> AnyElement {
-    let tag = match entry.action.as_str() {
+    let tag = match entry.action_key().as_str() {
         "create" => Tag::success(),
         "delete" => Tag::danger(),
         "update" => Tag::info(),
@@ -37,18 +37,13 @@ fn action_tag(entry: &AuditEntry) -> AnyElement {
         .into_any_element()
 }
 
-/// The entries the filter lets through.
-fn visible<'a>(v: &'a ViewCtx<'_>) -> impl Iterator<Item = &'a AuditEntry> {
-    let filter = v.audit_filter;
-    v.data
+pub(super) fn table(v: &ViewCtx<'_>) -> RecordTable {
+    // The database already applied the filter.
+    let rows = v
+        .data
         .audit
         .items
         .iter()
-        .filter(move |entry| entry.matches(filter))
-}
-
-pub(super) fn table(v: &ViewCtx<'_>) -> RecordTable {
-    let rows = visible(v)
         .map(|entry| RecordRow {
             id: entry.id,
             selected: v.selection.audit == Some(entry.id),
@@ -66,6 +61,7 @@ pub(super) fn table(v: &ViewCtx<'_>) -> RecordTable {
     RecordTable {
         headers: ["Record", "Changed", "Action"],
         rows,
+        total: Some(v.data.audit_totals.total),
     }
 }
 
@@ -140,16 +136,13 @@ pub(super) fn detail(v: &ViewCtx<'_>, entry: &AuditEntry) -> AnyElement {
         .into_any_element()
 }
 
+/// Totals over every matching entry, not just the loaded page.
 pub(super) fn metrics(data: &Workspace) -> Vec<ViewMetric> {
-    let entries = &data.audit.items;
-    let count = |action: &str| entries.iter().filter(|e| e.action == action).count();
-    let mut people: Vec<&str> = entries.iter().map(|e| e.changed_by.as_str()).collect();
-    people.sort_unstable();
-    people.dedup();
+    let totals = &data.audit_totals;
     vec![
-        metric("Changes", entries.len(), "most recent, newest first"),
-        metric("Created", count("create"), "new records"),
-        metric("Deleted", count("delete"), "records removed"),
-        metric("People", people.len(), "made these changes"),
+        metric("Changes", totals.total, "matching, newest first"),
+        metric("Created", totals.created, "new records"),
+        metric("Deleted", totals.deleted, "records removed"),
+        metric("People", totals.people, "made these changes"),
     ]
 }

@@ -108,6 +108,7 @@ impl StockLevel {
     /// Headroom above the minimum before stock counts as low.
     const LOW_MARGIN: f64 = 1.2;
 
+    #[must_use]
     pub fn from_levels(on_hand: f64, minimum: f64) -> Self {
         if minimum <= 0.0 {
             Self::Untracked
@@ -120,10 +121,12 @@ impl StockLevel {
         }
     }
 
+    #[must_use]
     pub fn needs_restock(self) -> bool {
         matches!(self, Self::Low | Self::Critical)
     }
 
+    #[must_use]
     pub fn label(self) -> &'static str {
         match self {
             Self::Untracked => "No minimum",
@@ -136,6 +139,7 @@ impl StockLevel {
 
 /// Proposes a SKU when none is typed: `PART-MODEL`, the part number, or the first letters of
 /// the first three words of the description (or name).
+#[must_use]
 pub fn derive_sku(name: &str, description: &str, model: &str, part: &str) -> String {
     let (model, part) = (model.trim(), part.trim());
     if !part.is_empty() && !model.is_empty() && part != model {
@@ -163,6 +167,7 @@ pub fn derive_sku(name: &str, description: &str, model: &str, part: &str) -> Str
 }
 
 impl Product {
+    #[must_use]
     pub fn stock_level(&self, on_hand: f64) -> StockLevel {
         StockLevel::from_levels(on_hand, self.min_stock_level)
     }

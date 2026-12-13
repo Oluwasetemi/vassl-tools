@@ -109,10 +109,12 @@ impl RootView {
 
     pub(crate) fn render_search(
         &self,
-        theme: Theme,
+        theme: &Theme,
         user: &AuthUser,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Parts of the palette are drawn later, so they keep their own copy.
+        let theme = *theme;
         let query = self.search.query(cx);
         let hits = hits_for(&query, &self.data, user);
         let targets: Vec<SearchTarget> = hits.iter().map(|hit| hit.target).collect();
@@ -126,7 +128,11 @@ impl RootView {
             .bordered(false)
             .placeholder("Search products, suppliers, projects and quotations")
             .max_h(px(380.))
-            .items(hits.into_iter().map(|hit| search_item(theme, hit)))
+            .items(
+                hits.into_iter()
+                    .map(|hit| search_item(&theme, hit))
+                    .collect::<Vec<_>>(),
+            )
             .on_query(move |_, _, cx| {
                 on_query.update(cx, |_, cx| cx.notify()).ok();
             })
@@ -186,12 +192,14 @@ impl RootView {
     }
 }
 
-fn search_item(theme: Theme, hit: SearchHit) -> CommandItem {
+fn search_item(theme: &Theme, hit: SearchHit) -> CommandItem {
     let SearchHit {
         target,
         label,
         detail,
     } = hit;
+    // The row is drawn later, so it keeps its own copy.
+    let theme = *theme;
     CommandItem::new().label(label.clone()).child(move |_, _| {
         h_flex()
             .w_full()
