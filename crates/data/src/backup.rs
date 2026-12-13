@@ -76,8 +76,7 @@ impl DatabaseLock {
     ///
     /// # Errors
     ///
-    /// Fails when the input is refused (the message says why), or the database cannot be read or
-    /// written.
+    /// Fails when another process holds the lock, or the lock file cannot be opened or locked.
     pub fn acquire(db_path: &Path) -> Result<Self> {
         let path = with_suffix(db_path, ".lock");
         let file = std::fs::OpenOptions::new()
@@ -112,10 +111,24 @@ fn restore_journal_path(db_path: &Path) -> PathBuf {
 /// the journal was left behind.
 fn recover_interrupted_restore(db_path: &Path) -> Result<()> {
     let journal = restore_journal_path(db_path);
-    let Ok(kept) = std::fs::read_to_string(&journal) else {
-        return Ok(());
+    let kept = match std::fs::read_to_string(&journal) {
+        Ok(kept) => kept,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => {
+            return Err(err).with_context(|| format!("Could not read {}", journal.display()));
+        }
     };
-    let kept = PathBuf::from(kept.trim());
+    let trimmed = kept.trim();
+    if trimmed.is_empty() {
+        tracing::warn!(
+            journal = %journal.display(),
+            "removing empty restore journal left before any files moved"
+        );
+        std::fs::remove_file(&journal)
+            .with_context(|| format!("Could not remove {}", journal.display()))?;
+        return Ok(());
+    }
+    let kept = PathBuf::from(trimmed);
     if staged_restore_path(db_path).exists() {
         for suffix in ["", "-wal", "-shm"] {
             let backup = with_suffix(&kept, suffix);
@@ -184,7 +197,7 @@ fn same_target(left: &Path, right: &Path) -> bool {
 }
 
 fn refuse_live_target(live_db: &Path, candidate: &Path, message: &str) -> Result<()> {
-    for suffix in ["", "-wal", "-shm"] {
+    for suffix in ["", "-wal", "-shm", ".lock", ".restore", ".restore-journal"] {
         let protected = with_suffix(live_db, suffix);
         if same_target(&protected, candidate) {
             bail!("{message}");
@@ -364,7 +377,8 @@ fn unique_backup_prefix(db_path: &Path) -> PathBuf {
 ///
 /// # Errors
 ///
-/// Fails when the database cannot be read or written.
+/// Fails when an interrupted restore cannot be recovered, a staged database fails validation, or
+/// files on disk cannot be moved or written.
 pub fn apply_staged_restore(db_path: &Path) -> Result<Option<PathBuf>> {
     recover_interrupted_restore(db_path)?;
     let staged = staged_restore_path(db_path);
@@ -381,15 +395,27 @@ pub fn apply_staged_restore(db_path: &Path) -> Result<Option<PathBuf>> {
 
     let kept = unique_backup_prefix(db_path);
     let journal = restore_journal_path(db_path);
-    std::fs::write(&journal, kept.as_os_str().as_encoded_bytes())
-        .with_context(|| format!("Could not write {}", journal.display()))?;
+    {
+        use std::io::Write as _;
+        let mut file = std::fs::File::create(&journal)
+            .with_context(|| format!("Could not write {}", journal.display()))?;
+        file.write_all(kept.as_os_str().as_encoded_bytes())
+            .and_then(|()| file.sync_all())
+            .with_context(|| format!("Could not write {}", journal.display()))?;
+    }
     let mut moved = Vec::new();
     for suffix in ["", "-wal", "-shm"] {
         let current = with_suffix(db_path, suffix);
         if current.exists() {
             if let Err(err) = std::fs::rename(&current, with_suffix(&kept, suffix)) {
-                rollback_moved(db_path, &kept, &moved);
-                let _ = std::fs::remove_file(&journal);
+                if rollback_moved(db_path, &kept, &moved) {
+                    let _ = std::fs::remove_file(&journal);
+                } else {
+                    tracing::warn!(
+                        journal = %journal.display(),
+                        "restore swap failed and rollback was incomplete; keeping restore journal"
+                    );
+                }
                 return Err(err)
                     .with_context(|| format!("Could not move {} aside", current.display()));
             }
@@ -397,22 +423,37 @@ pub fn apply_staged_restore(db_path: &Path) -> Result<Option<PathBuf>> {
         }
     }
     if let Err(err) = std::fs::rename(&staged, db_path) {
-        rollback_moved(db_path, &kept, &moved);
-        let _ = std::fs::remove_file(&journal);
+        if rollback_moved(db_path, &kept, &moved) {
+            let _ = std::fs::remove_file(&journal);
+        } else {
+            tracing::warn!(
+                journal = %journal.display(),
+                "restore swap failed and rollback was incomplete; keeping restore journal"
+            );
+        }
         return Err(err).context("Could not put the restored database in place");
     }
     let _ = std::fs::remove_file(&journal);
     Ok(Some(kept))
 }
 
-fn rollback_moved(db_path: &Path, kept: &Path, suffixes: &[&str]) {
+fn rollback_moved(db_path: &Path, kept: &Path, suffixes: &[&str]) -> bool {
+    let mut all_restored = true;
     for suffix in suffixes.iter().rev() {
         let backup = with_suffix(kept, suffix);
         let target = with_suffix(db_path, suffix);
         if backup.exists() && !target.exists() {
-            let _ = std::fs::rename(backup, target);
+            if let Err(err) = std::fs::rename(&backup, &target) {
+                tracing::error!(
+                    from = %backup.display(),
+                    to = %target.display(),
+                    "could not roll back moved database file: {err}"
+                );
+                all_restored = false;
+            }
         }
     }
+    all_restored
 }
 
 /// Moves a failed restored database aside and puts `kept` back at `db_path`.
@@ -556,10 +597,32 @@ mod tests {
 
         let err_db = backup_database(&conn, &db_path).unwrap_err();
         assert!(err_db.to_string().contains("live database"), "{err_db}");
-        let err_wal = backup_database(&conn, &with_suffix(&db_path, "-wal")).unwrap_err();
-        assert!(err_wal.to_string().contains("live database"), "{err_wal}");
-        let err_shm = backup_database(&conn, &with_suffix(&db_path, "-shm")).unwrap_err();
-        assert!(err_shm.to_string().contains("live database"), "{err_shm}");
+        for suffix in ["-wal", "-shm", ".lock", ".restore", ".restore-journal"] {
+            let err = backup_database(&conn, &with_suffix(&db_path, suffix)).unwrap_err();
+            assert!(
+                err.to_string().contains("live database"),
+                "expected refusal for {suffix}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn restore_recovery_rejects_unreadable_and_clears_empty_journals() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("vassl.db");
+        let journal = restore_journal_path(&db_path);
+
+        // If a journal exists as a directory (unreadable as UTF-8 file), fail rather than skipping.
+        std::fs::create_dir(&journal).unwrap();
+        assert!(apply_staged_restore(&db_path).is_err());
+        std::fs::remove_dir(&journal).unwrap();
+
+        // An empty journal is synced before any rename happens, so clearing it preserves recovery.
+        std::fs::write(&journal, b"   \n").unwrap();
+        std::fs::write(staged_restore_path(&db_path), b"pending").unwrap();
+        recover_interrupted_restore(&db_path).unwrap();
+        assert!(!journal.exists());
+        assert!(staged_restore_path(&db_path).exists());
     }
 
     #[test]

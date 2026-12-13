@@ -178,10 +178,13 @@ pub fn delete_product(conn: &Connection, id: i64) -> Result<()> {
     })
 }
 
+/// A lookup record: any signed-in user may read it (see the crate's read policy).
+///
 /// # Errors
 ///
-/// Fails when the database cannot be read or written.
+/// Fails when nobody is signed in, `id` does not exist, or the database cannot be read.
 pub fn get_product(conn: &Connection, id: i64) -> Result<Product> {
+    session::require(conn, &[])?;
     Ok(conn.query_row(
         &format!("SELECT {PRODUCT_COLUMNS} FROM products WHERE id = ?1"),
         [id],
@@ -367,5 +370,8 @@ mod tests {
         assert!(get_product(&conn, product.id).is_ok());
         // The clerk can still edit inventory.
         update_product(&conn, product.id, camera("CAM-2")).unwrap();
+
+        crate::sign_out(&conn).unwrap();
+        assert!(get_product(&conn, product.id).is_err());
     }
 }

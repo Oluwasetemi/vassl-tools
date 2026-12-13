@@ -89,6 +89,8 @@ pub struct RootView {
     overlay_trap: FocusHandle,
     /// Rows shown per table, raised by each table's "Show more" button.
     table_limits: std::collections::HashMap<Section, usize>,
+    /// Monotonic counter so stale audit queries never overwrite newer results.
+    audit_request_id: u64,
     _subscriptions: Vec<Subscription>,
     /// Redraws once a minute so "5m ago" style times in the sidebar stay current.
     _clock: Option<gpui::Task<()>>,
@@ -107,6 +109,20 @@ enum OpenForm {
     Product,
     Supplier,
 }
+
+/// Open forms from bottom to top of the overlay stack. Shared by `top_form` and `render` so
+/// keyboard targeting and paint order always agree.
+const FORM_STACK: [OpenForm; 9] = [
+    OpenForm::Supplier,
+    OpenForm::Product,
+    OpenForm::Stock,
+    OpenForm::Price,
+    OpenForm::Quotation,
+    OpenForm::Project,
+    OpenForm::User,
+    OpenForm::LineItem,
+    OpenForm::Restore,
+];
 
 impl RootView {
     pub fn new(startup: Startup, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -174,6 +190,7 @@ impl RootView {
             focus_handle: cx.focus_handle(),
             overlay_trap: cx.focus_handle(),
             table_limits: std::collections::HashMap::new(),
+            audit_request_id: 0,
             _subscriptions: subscriptions,
             _clock: None,
         };
@@ -382,6 +399,10 @@ impl RootView {
                 this.search.open = false;
                 this.data = Workspace::default();
                 this.selection = Selection::default();
+                this.table_limits.clear();
+                this.audit_request_id = this.audit_request_id.wrapping_add(1);
+                this.supplier_sort_ascending = true;
+                forms::clear(&[&this.supplier_filter, &this.audit_filter], window, cx);
                 this.close_all_forms();
                 this.auth.show(AuthMode::SignIn, window, cx);
             },
@@ -418,40 +439,52 @@ impl RootView {
         }
     }
 
-    /// Whether a form or the search palette covers the workspace.
-    fn overlay_open(&self) -> bool {
-        self.search.open
-            || [
-                &self.supplier_form.state,
-                &self.product_form.state,
-                &self.stock_form.state,
-                &self.price_form.state,
-                &self.quotation_form.state,
-                &self.line_item_form.state,
-                &self.project_form.state,
-                &self.user_form.state,
-                &self.restore.state,
-            ]
-            .iter()
-            .any(|form| form.open)
+    fn form_state(&self, form: OpenForm) -> &forms::FormState {
+        match form {
+            OpenForm::Restore => &self.restore.state,
+            OpenForm::LineItem => &self.line_item_form.state,
+            OpenForm::User => &self.user_form.state,
+            OpenForm::Project => &self.project_form.state,
+            OpenForm::Quotation => &self.quotation_form.state,
+            OpenForm::Price => &self.price_form.state,
+            OpenForm::Stock => &self.stock_form.state,
+            OpenForm::Product => &self.product_form.state,
+            OpenForm::Supplier => &self.supplier_form.state,
+        }
     }
 
-    /// The form drawn on top, if any. Forms are listed from the top of the stack down: the
+    fn render_form(
+        &self,
+        form: OpenForm,
+        theme: &Theme,
+        save: SaveState,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        match form {
+            OpenForm::Restore => self.render_restore_confirm(theme, save, cx),
+            OpenForm::LineItem => self.line_item_form.render(theme, save, cx),
+            OpenForm::User => self.user_form.render(theme, save, cx),
+            OpenForm::Project => self.project_form.render(theme, save, cx),
+            OpenForm::Quotation => self.quotation_form.render(theme, save, cx),
+            OpenForm::Price => self.price_form.render(theme, save, cx),
+            OpenForm::Stock => self.stock_form.render(theme, save, cx),
+            OpenForm::Product => self.product_form.render(theme, save, cx),
+            OpenForm::Supplier => self.supplier_form.render(theme, save, cx),
+        }
+    }
+
+    /// Whether a form or the search palette covers the workspace.
+    fn overlay_open(&self) -> bool {
+        self.search.open || self.top_form().is_some()
+    }
+
+    /// The form drawn on top, if any. Forms sit in [`FORM_STACK`] order from bottom to top: the
     /// restore confirmation and the line-item form can open over other screens' forms.
     fn top_form(&self) -> Option<OpenForm> {
-        [
-            (OpenForm::Restore, &self.restore.state),
-            (OpenForm::LineItem, &self.line_item_form.state),
-            (OpenForm::User, &self.user_form.state),
-            (OpenForm::Project, &self.project_form.state),
-            (OpenForm::Quotation, &self.quotation_form.state),
-            (OpenForm::Price, &self.price_form.state),
-            (OpenForm::Stock, &self.stock_form.state),
-            (OpenForm::Product, &self.product_form.state),
-            (OpenForm::Supplier, &self.supplier_form.state),
-        ]
-        .into_iter()
-        .find_map(|(form, state)| state.open.then_some(form))
+        FORM_STACK
+            .into_iter()
+            .rev()
+            .find(|&form| self.form_state(form).open)
     }
 
     /// Moves the keyboard into a form when it opens, and back to the workspace when it closes,
@@ -462,11 +495,16 @@ impl RootView {
             return;
         }
         self.focused_form = top;
-        let field = top.and_then(|form| self.first_field(form)).cloned();
-        let root = self.focus_handle.clone();
-        window.on_next_frame(move |window, cx| match field {
-            Some(field) => field.update(cx, |input, cx| input.focus(window, cx)),
-            None => root.focus(window, cx),
+        let target = match top {
+            Some(form) => match self.first_field(form).cloned() {
+                Some(field) => Err(field),
+                None => Ok(self.overlay_trap.clone()),
+            },
+            None => Ok(self.focus_handle.clone()),
+        };
+        window.on_next_frame(move |window, cx| match target {
+            Err(field) => field.update(cx, |input, cx| input.focus(window, cx)),
+            Ok(handle) => handle.focus(window, cx),
         });
     }
 
@@ -642,6 +680,7 @@ impl Render for RootView {
         let section = self.state.selected_section;
         let supplier_filter = self.supplier_filter.read(cx).value().to_string();
         let audit_filter = self.audit_filter.read(cx).value().to_string();
+        let overlay_open = self.overlay_open();
         let view = ViewCtx {
             theme,
             user: &user,
@@ -659,6 +698,7 @@ impl Render for RootView {
             db_path: self.db_path.as_deref(),
             save: self.save,
             compact: window.viewport_size().width < px(1180.),
+            overlay_open,
             table_limits: &self.table_limits,
         };
         let save = self.save;
@@ -673,32 +713,10 @@ impl Render for RootView {
 
         self.sync_form_focus(window);
         let mut overlays = Vec::new();
-        if self.supplier_form.state.open {
-            overlays.push(self.supplier_form.render(theme, save, cx));
-        }
-        if self.product_form.state.open {
-            overlays.push(self.product_form.render(theme, save, cx));
-        }
-        if self.stock_form.state.open {
-            overlays.push(self.stock_form.render(theme, save, cx));
-        }
-        if self.price_form.state.open {
-            overlays.push(self.price_form.render(theme, save, cx));
-        }
-        if self.quotation_form.state.open {
-            overlays.push(self.quotation_form.render(theme, save, cx));
-        }
-        if self.line_item_form.state.open {
-            overlays.push(self.line_item_form.render(theme, save, cx));
-        }
-        if self.project_form.state.open {
-            overlays.push(self.project_form.render(theme, save, cx));
-        }
-        if self.user_form.state.open {
-            overlays.push(self.user_form.render(theme, save, cx));
-        }
-        if self.restore.state.open {
-            overlays.push(self.render_restore_confirm(theme, save, cx));
+        for form in FORM_STACK {
+            if self.form_state(form).open {
+                overlays.push(self.render_form(form, theme, save, cx));
+            }
         }
         if self.search.open {
             overlays.push(self.render_search(theme, &user, cx));
@@ -756,13 +774,19 @@ impl Render for RootView {
                     .children(sidebar)
                     .child(main)
                     .when(!overlays.is_empty(), |this| {
-                        this.child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .children(overlays)
-                                .focus_trap("overlay-trap", &self.overlay_trap),
-                        )
+                        let top = overlays.pop();
+                        this.child(div().absolute().inset_0().children(overlays).when_some(
+                            top,
+                            |layer, top| {
+                                layer.child(
+                                    div()
+                                        .absolute()
+                                        .inset_0()
+                                        .child(top)
+                                        .focus_trap("overlay-trap", &self.overlay_trap),
+                                )
+                            },
+                        ))
                     })
                     .when_some(
                         ComponentRoot::render_notification_layer(window, cx),

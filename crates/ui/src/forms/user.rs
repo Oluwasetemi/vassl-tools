@@ -96,7 +96,11 @@ pub(crate) struct UserForm {
 impl UserForm {
     /// The field that takes the keyboard when the form opens.
     pub(crate) fn first_field(&self) -> &Entity<InputState> {
-        &self.username
+        if self.state.is_editing() {
+            &self.password
+        } else {
+            &self.username
+        }
     }
 
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
@@ -234,7 +238,7 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(user) = self.data.users.find(|user| user.id == id).cloned() else {
+        let Some(user) = self.data.users.get(id).cloned() else {
             return;
         };
         let form = &mut self.user_form;

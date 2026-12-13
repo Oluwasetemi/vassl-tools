@@ -227,12 +227,7 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(item) = self
-            .data
-            .quotation_items
-            .find(|item| item.id == item_id)
-            .cloned()
-        else {
+        let Some(item) = self.data.quotation_items.get(item_id).cloned() else {
             return;
         };
         let QuotationItem {

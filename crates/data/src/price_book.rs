@@ -162,10 +162,13 @@ pub fn delete_price_entry(conn: &Connection, id: i64) -> Result<()> {
     })
 }
 
+/// A lookup record: any signed-in user may read it (see the crate's read policy).
+///
 /// # Errors
 ///
-/// Fails when the database cannot be read or written.
+/// Fails when nobody is signed in, `id` does not exist, or the database cannot be read.
 pub fn get_price_entry(conn: &Connection, id: i64) -> Result<PriceEntry> {
+    session::require(conn, &[])?;
     Ok(conn.query_row(
         "SELECT id, product_id, quantity, cost_price_usd, duty_cost_usd, markup_percent, \
          selling_price_usd, effective_date, notes, currency FROM price_book_entries WHERE id = ?1",
@@ -187,4 +190,32 @@ fn price_entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PriceEntry>
         notes: row.get(8)?,
         currency: row.get(9)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{product, signed_in_conn};
+
+    #[test]
+    fn reading_a_price_entry_requires_signing_in() {
+        let conn = signed_in_conn();
+        let prod = product(&conn, "CAM-1");
+        let entry = create_price_entry(
+            &conn,
+            NewPriceEntry {
+                product_id: prod.id,
+                quantity: 1.0,
+                cost_price_usd: 10.0,
+                markup_percent: 25.0,
+                effective_date: "2026-12-01".into(),
+                notes: None,
+                currency: "USD".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(get_price_entry(&conn, entry.id).unwrap().id, entry.id);
+        crate::sign_out(&conn).unwrap();
+        assert!(get_price_entry(&conn, entry.id).is_err());
+    }
 }

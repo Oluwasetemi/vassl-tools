@@ -23,7 +23,8 @@ use crate::{
 ///
 /// # Errors
 ///
-/// Fails when the database cannot be read or written.
+/// Fails when the signed-in user lacks the permissions required to import, or the database
+/// cannot be read or written.
 pub fn import_rows(conn: &Connection, rows: &[ImportRow]) -> Result<ImportSummary> {
     write(conn, |conn| {
         session::require(
