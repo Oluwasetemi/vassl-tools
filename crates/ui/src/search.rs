@@ -165,6 +165,8 @@ impl RootView {
             .occlude()
             .flex()
             .justify_center()
+            // Top-aligned so the panel grows with its results instead of stretching.
+            .items_start()
             .pt(px(96.))
             .bg(gpui::rgba(0x00000099))
             .on_mouse_down(
@@ -175,7 +177,6 @@ impl RootView {
                 v_flex()
                     .id("global-search")
                     .w(px(600.))
-                    .h_full()
                     .max_h(px(460.))
                     .p(px(8.))
                     .rounded(px(16.))

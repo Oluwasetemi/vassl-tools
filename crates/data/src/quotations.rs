@@ -1,6 +1,7 @@
 use anyhow::{Context as _, Result};
 use rusqlite::{params, Connection};
 use vassl_tools_core::Validate as _;
+use vassl_tools_core::BUSINESS_UTC_OFFSET_SECS;
 use vassl_tools_core::{
     NewQuotation, NewQuotationItem, Permission, Quotation, QuotationItem, QuotationStatus,
 };
@@ -183,23 +184,19 @@ pub fn get_quotation(conn: &Connection, id: i64) -> Result<Quotation> {
     )?)
 }
 
-/// Proposes the next free reference such as `VASSL-2026-0004` for the configured prefix.
-///
-/// Numbers continue from the highest one in use this year, so deleting a quotation never makes
-/// the next proposal collide with one that still exists.
-/// The business keeps Jamaica time, UTC−5 all year (no daylight saving). Quote numbers follow
-/// its calendar, not UTC (which turns the year at 7 pm on 31 December) nor whatever time zone a
-/// particular computer is set to.
-const BUSINESS_UTC_OFFSET_SECS: i32 = -5 * 3600;
-
-/// The business's calendar year at `now`.
+/// The business's calendar year at `now`. Quote numbers follow Jamaica's calendar, not UTC (which
+/// turns the year at 7 pm on 31 December) nor whatever time zone a particular computer is set to.
 fn business_year(now: chrono::DateTime<chrono::Utc>) -> i32 {
     use chrono::Datelike as _;
     let offset = chrono::FixedOffset::east_opt(BUSINESS_UTC_OFFSET_SECS).expect("valid offset");
     now.with_timezone(&offset).year()
 }
 
-/// The next free quotation number for this business year, such as `VASSL-2026-0042`.
+/// The next free quotation number for this business year, such as `VASSL-2026-0042` for the
+/// configured prefix.
+///
+/// Numbers continue from the highest one in use this year, so deleting a quotation never makes
+/// the next proposal collide with one that still exists.
 /// Needs the Quotations permission (see the crate's read policy).
 ///
 /// # Errors

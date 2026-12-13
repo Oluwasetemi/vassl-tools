@@ -1,3 +1,4 @@
+use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone as _};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -15,6 +16,39 @@ pub struct Quotation {
     pub created_by: String,
     pub created_at: String,
     pub updated_at: String,
+}
+
+impl Quotation {
+    /// The date to show for this quotation: its quotation date, or, when none
+    /// was set, the day it was created in Jamaica.
+    #[must_use]
+    pub fn display_date(&self) -> Option<String> {
+        self.quotation_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|date| !date.is_empty())
+            .map(str::to_owned)
+            .or_else(|| created_day(&self.created_at))
+    }
+}
+
+/// The business keeps Jamaica time, UTC−5 all year (no daylight saving).
+pub const BUSINESS_UTC_OFFSET_SECS: i32 = -5 * 3600;
+
+/// The business's calendar day for a stored timestamp. A time without a zone is UTC, as SQLite
+/// writes it; a bare date has no time to shift.
+fn created_day(stamp: &str) -> Option<String> {
+    let stamp = stamp.trim();
+    if crate::is_iso_date(stamp) {
+        return Some(stamp.to_owned());
+    }
+    let utc = DateTime::parse_from_rfc3339(stamp)
+        .map(|time| time.naive_utc())
+        .or_else(|_| NaiveDateTime::parse_from_str(stamp, "%Y-%m-%d %H:%M:%S%.f"))
+        .ok()?;
+    let offset = FixedOffset::east_opt(BUSINESS_UTC_OFFSET_SECS)?;
+    let local = offset.from_utc_datetime(&utc);
+    Some(local.format("%Y-%m-%d").to_string())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -255,6 +289,50 @@ mod tests {
             created_at: String::new(),
             updated_at: String::new(),
         }
+    }
+
+    #[test]
+    fn display_date_prefers_the_quotation_date() {
+        let mut q = quotation(0.0, 15.0, 157.5);
+        q.quotation_date = Some("2026-12-01".into());
+        q.created_at = "2026-11-30T09:00:00Z".into();
+        assert_eq!(q.display_date().as_deref(), Some("2026-12-01"));
+    }
+
+    #[test]
+    fn display_date_falls_back_to_the_creation_day() {
+        let mut q = quotation(0.0, 15.0, 157.5);
+        q.created_at = "2026-12-11T15:30:03Z".into();
+        assert_eq!(q.display_date().as_deref(), Some("2026-12-11"));
+        q.quotation_date = Some("  ".into());
+        assert_eq!(q.display_date().as_deref(), Some("2026-12-11"));
+        q.created_at = "2026-12-11 15:30:03".into();
+        assert_eq!(q.display_date().as_deref(), Some("2026-12-11"));
+    }
+
+    #[test]
+    fn display_date_uses_the_jamaica_day_not_the_utc_day() {
+        let mut q = quotation(0.0, 15.0, 157.5);
+        q.created_at = "2026-01-01T04:59:59+00:00".into();
+        assert_eq!(q.display_date().as_deref(), Some("2025-12-31"));
+        q.created_at = "2026-01-01T05:00:00+00:00".into();
+        assert_eq!(q.display_date().as_deref(), Some("2026-01-01"));
+        q.created_at = "2026-01-01 02:00:00".into();
+        assert_eq!(q.display_date().as_deref(), Some("2025-12-31"));
+        q.created_at = "2025-01-01".into();
+        assert_eq!(q.display_date().as_deref(), Some("2025-01-01"));
+    }
+
+    #[test]
+    fn display_date_is_none_without_any_date() {
+        let mut q = quotation(0.0, 15.0, 157.5);
+        assert_eq!(q.display_date(), None);
+        q.created_at = "yesterday".into();
+        assert_eq!(q.display_date(), None);
+        q.created_at = "9999-99-99".into();
+        assert_eq!(q.display_date(), None);
+        q.created_at = "2026-02-30 10:00:00".into();
+        assert_eq!(q.display_date(), None);
     }
 
     fn item(total_usd: f64) -> QuotationItem {

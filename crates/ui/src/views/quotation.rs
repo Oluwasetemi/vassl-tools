@@ -126,7 +126,7 @@ pub(super) fn detail(
                 .child(detail_line(
                     theme,
                     "Date",
-                    quotation.quotation_date.as_deref().unwrap_or("—"),
+                    quotation.display_date().as_deref().unwrap_or("—"),
                 ))
                 .child(detail_line(
                     theme,
