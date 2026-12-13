@@ -20,6 +20,11 @@ use crate::{
 ///
 /// A row matches by SKU when present, else by part number when present, else by name scoped by
 /// supplier. Conflicting explicit identifiers never fall back to name matching.
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permissions required to import, or the database
+/// cannot be read or written.
 pub fn import_rows(conn: &Connection, rows: &[ImportRow]) -> Result<ImportSummary> {
     write(conn, |conn| {
         session::require(

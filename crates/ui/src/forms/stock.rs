@@ -3,6 +3,7 @@ use gpui_component::{
     form::{field, v_form},
     input::{Input, InputState},
 };
+use vassl_tools_core::Validate as _;
 use vassl_tools_core::{AcquisitionType, NewStockEntry};
 use vassl_tools_data::create_stock_entry;
 
@@ -34,6 +35,11 @@ pub(crate) struct StockForm {
 }
 
 impl StockForm {
+    /// The field that takes the keyboard when the form opens.
+    pub(crate) fn first_field(&self) -> &Entity<InputState> {
+        &self.quantity
+    }
+
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
         Self {
             state: FormState::default(),
@@ -55,11 +61,8 @@ impl StockForm {
             return Err("Quantity must be greater than 0.".into());
         }
         let unit_cost_usd = number(&self.unit_cost, "Unit cost", cx)?;
-        if unit_cost_usd < 0.0 {
-            return Err("Unit cost cannot be negative.".into());
-        }
         let withdraw = self.direction == StockDirection::Withdraw;
-        Ok(NewStockEntry {
+        let entry = NewStockEntry {
             product_id,
             quantity: if withdraw { -quantity } else { quantity },
             unit_cost_usd,
@@ -73,10 +76,12 @@ impl StockForm {
             project_id: None,
             invoice_ref: optional(&self.invoice, cx),
             notes: optional(&self.notes, cx),
-        })
+        };
+        entry.validate().map_err(|err| err.to_string())?;
+        Ok(entry)
     }
 
-    pub fn render(&self, theme: Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {
+    pub fn render(&self, theme: &Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {
         let withdraw = self.direction == StockDirection::Withdraw;
         let fields = v_form()
             .child(

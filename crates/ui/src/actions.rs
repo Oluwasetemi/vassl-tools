@@ -22,6 +22,10 @@ actions!(
         ShowSettings,
         /// Asks GitHub for a newer release and says what it found.
         CheckForUpdates,
+        /// Closes the open form or search without saving.
+        DismissOverlay,
+        /// Saves the open form, like pressing its main button.
+        SubmitOverlay,
     ]
 );
 
@@ -34,7 +38,7 @@ pub struct Shortcut {
 }
 
 /// Every default shortcut, in the order Settings lists them. [`key_bindings`] binds these keys.
-pub const SHORTCUTS: [Shortcut; 11] = [
+pub const SHORTCUTS: [Shortcut; 13] = [
     Shortcut {
         keys: "secondary-k",
         label: "Search",
@@ -90,11 +94,22 @@ pub const SHORTCUTS: [Shortcut; 11] = [
         label: "Settings",
         description: "Open Settings.",
     },
+    Shortcut {
+        keys: "escape",
+        label: "Close form",
+        description: "Closes the open form or search without saving.",
+    },
+    Shortcut {
+        keys: "enter",
+        label: "Save form",
+        description:
+            "Saves the open form. Multi-line notes and open lists keep Enter for themselves.",
+    },
 ];
 
 /// The default shortcuts, one per entry of [`SHORTCUTS`].
 pub fn key_bindings() -> Vec<KeyBinding> {
-    let [search, search_alt, new, dashboard, inventory, quotations, pricebook, suppliers, projects, audit, settings] =
+    let [search, search_alt, new, dashboard, inventory, quotations, pricebook, suppliers, projects, audit, settings, dismiss, submit] =
         SHORTCUTS.map(|shortcut| shortcut.keys);
     vec![
         // Bound last so it wins when a menu or hint shows the search shortcut.
@@ -109,5 +124,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(projects, ShowProjects, None),
         KeyBinding::new(audit, ShowAuditLog, None),
         KeyBinding::new(settings, ShowSettings, None),
+        // No context: text inputs, lists and menus bind these keys in their own contexts, which
+        // take precedence, and pass them on when they have nothing to do with them.
+        KeyBinding::new(dismiss, DismissOverlay, None),
+        KeyBinding::new(submit, SubmitOverlay, None),
     ]
 }

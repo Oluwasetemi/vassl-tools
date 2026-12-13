@@ -45,7 +45,9 @@ pub fn platform_asset() -> Option<&'static str> {
     } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
         Some("VASSL-macos-x86_64.zip")
     } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-        Some("VASSL-windows-x86_64.zip")
+        // The MSI installs per machine under Program Files, which the app itself cannot write
+        // to, so Windows updates run the release's installer instead of swapping files.
+        Some("VASSL-windows-x86_64.msi")
     } else {
         None
     }

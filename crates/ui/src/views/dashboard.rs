@@ -35,7 +35,7 @@ pub(super) fn render(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement 
         .into_any_element()
 }
 
-fn card(theme: Theme, icon: IconName, title: &'static str) -> gpui::Div {
+fn card(theme: &Theme, icon: IconName, title: &'static str) -> gpui::Div {
     v_flex()
         .gap_3()
         .p(px(18.))
@@ -58,7 +58,7 @@ fn card(theme: Theme, icon: IconName, title: &'static str) -> gpui::Div {
         )
 }
 
-fn row_base(theme: Theme, id: SharedString) -> gpui::Stateful<gpui::Div> {
+fn row_base(theme: &Theme, id: SharedString) -> gpui::Stateful<gpui::Div> {
     h_flex()
         .id(id)
         .gap_2()

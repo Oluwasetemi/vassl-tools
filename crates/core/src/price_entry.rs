@@ -37,10 +37,14 @@ pub enum PriceEntryError {
 }
 
 /// Import duty on `cost` at the product's duty rate, rounded to cents.
+#[must_use]
 pub fn duty_cost(cost: f64, duty_percent: f64) -> f64 {
     crate::round_cents(cost * duty_percent.max(0.0) / 100.0)
 }
 
+/// # Errors
+///
+/// Fails when the markup is not above 0, or the cost or duty is negative.
 pub fn selling_price(cost: f64, duty: f64, markup_percent: f64) -> Result<f64, PriceEntryError> {
     if markup_percent <= 0.0 {
         return Err(PriceEntryError::InvalidMarkup(markup_percent));

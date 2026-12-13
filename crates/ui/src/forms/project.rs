@@ -40,6 +40,11 @@ fn status_choices() -> Vec<Choice<ProjectStatus>> {
 }
 
 impl ProjectForm {
+    /// The field that takes the keyboard when the form opens.
+    pub(crate) fn first_field(&self) -> &Entity<InputState> {
+        &self.name
+    }
+
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
         Self {
             state: FormState::default(),
@@ -100,17 +105,6 @@ impl ProjectForm {
     }
 
     fn read(&self, cx: &App) -> Result<NewProject, String> {
-        let dates = [
-            ("Start date", &self.date_started),
-            ("Completion date", &self.date_completed),
-            ("Sign-off date", &self.signedoff_date),
-        ];
-        for (label, input) in dates {
-            let text = value(input, cx);
-            if !text.is_empty() && chrono::NaiveDate::parse_from_str(&text, "%Y-%m-%d").is_err() {
-                return Err(format!("{label} must look like 2026-12-31."));
-            }
-        }
         NewProject {
             name: value(&self.name, cx),
             client_name: value(&self.client_name, cx),
@@ -130,7 +124,7 @@ impl ProjectForm {
         .map_err(|err| err.to_string())
     }
 
-    pub fn render(&self, theme: Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {
+    pub fn render(&self, theme: &Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {
         let editing = self.state.is_editing();
         form_overlay(
             FormFrame {

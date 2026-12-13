@@ -6,7 +6,7 @@
 mod install;
 mod release;
 
-pub use install::{download, install, Download};
+pub use install::{download, install, Download, Installed};
 pub use release::{check, platform_asset, select_update, Release, ReleaseAsset, Update};
 
 /// The GitHub repository releases are published to.

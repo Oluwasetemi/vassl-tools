@@ -3,6 +3,7 @@ use gpui_component::{
     form::{field, v_form},
     input::{Input, InputState},
 };
+use vassl_tools_core::Validate as _;
 use vassl_tools_core::{NewSupplier, Supplier};
 use vassl_tools_data::{create_supplier, delete_supplier, list_suppliers, update_supplier};
 
@@ -23,6 +24,11 @@ pub(crate) struct SupplierForm {
 }
 
 impl SupplierForm {
+    /// The field that takes the keyboard when the form opens.
+    pub(crate) fn first_field(&self) -> &Entity<InputState> {
+        &self.name
+    }
+
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
         Self {
             state: FormState::default(),
@@ -60,21 +66,19 @@ impl SupplierForm {
     }
 
     fn read(&self, cx: &App) -> Result<NewSupplier, String> {
-        let name = value(&self.name, cx);
-        if name.is_empty() {
-            return Err("Enter the supplier's name.".into());
-        }
-        Ok(NewSupplier {
-            name,
+        let supplier = NewSupplier {
+            name: value(&self.name, cx),
             contact_person: optional(&self.contact, cx),
             email: optional(&self.email, cx),
             phone: optional(&self.phone, cx),
             address: optional(&self.address, cx),
             notes: optional(&self.notes, cx),
-        })
+        };
+        supplier.validate().map_err(|err| err.to_string())?;
+        Ok(supplier)
     }
 
-    pub fn render(&self, theme: Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {
+    pub fn render(&self, theme: &Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {
         let editing = self.state.is_editing();
         form_overlay(
             FormFrame {

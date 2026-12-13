@@ -7,6 +7,10 @@ on:
     tags: ["v*.*.*"]
   workflow_dispatch:
 
+# Jobs only read the repository; the publish job asks for write access itself.
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -16,7 +20,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Check Cargo version matches tag
         run: |
           python3 - <<'PY'
@@ -37,7 +41,7 @@ jobs:
   macos:
     name: macOS (${{ matrix.arch }})
     needs: version-check
-    if: ${{ !startsWith(github.ref, 'refs/tags/') || needs.version-check.result == 'success' }}
+    if: ${{ !cancelled() && (!startsWith(github.ref, 'refs/tags/') || needs.version-check.result == 'success') }}
     runs-on: macos-15
     strategy:
       matrix:
@@ -49,11 +53,11 @@ jobs:
     env:
       SIGNED: ${{ secrets.DEV_ID_CERT != '' }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.target }}
 
@@ -108,7 +112,7 @@ jobs:
             --apple-id "$APPLE_ID" --team-id "$TEAM_ID" --password "$APPLE_ID_PASSWORD" --wait
           xcrun stapler staple "dist/VASSL-macos-${{ matrix.arch }}.dmg"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: macos-${{ matrix.arch }}
           path: |
@@ -119,29 +123,66 @@ jobs:
   windows:
     name: Windows (x86_64)
     needs: version-check
-    if: ${{ !startsWith(github.ref, 'refs/tags/') || needs.version-check.result == 'success' }}
+    if: ${{ !cancelled() && (!startsWith(github.ref, 'refs/tags/') || needs.version-check.result == 'success') }}
     runs-on: windows-latest
+    env:
+      WINDOWS_SIGNED: ${{ secrets.WINDOWS_CERT != '' }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Build
         run: cargo build --release --locked --target x86_64-pc-windows-msvc -p vassl-tools-desktop
+
+      # Windows builds are not code-signed yet: SmartScreen warns on first install, and the
+      # updater relies on the published SHA-256 alone. To sign, add WINDOWS_CERT (base64 .pfx)
+      # and WINDOWS_CERT_PASSWORD secrets; this step then signs the exe here and the MSI below.
+      - name: Sign executable
+        if: env.WINDOWS_SIGNED == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERT: ${{ secrets.WINDOWS_CERT }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $pfx = "$env:RUNNER_TEMP\cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+          if (-not $signtool) { throw "signtool.exe not found" }
+          & $signtool.FullName sign /f $pfx /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 target\x86_64-pc-windows-msvc\release\vassl-tools.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "SIGNTOOL=$($signtool.FullName)" | Out-File -Append $env:GITHUB_ENV
 
       - name: Install WiX 3 and cargo-wix
         shell: pwsh
         run: |
           if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue) -and -not $env:WIX) {
             choco install wixtoolset --version 3.14.1 -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           cargo install cargo-wix --locked --version "^0.3"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build MSI
         shell: pwsh
+        env:
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           cargo wix -p vassl-tools-desktop --no-build --nocapture --target x86_64-pc-windows-msvc --output dist\VASSL-windows-x86_64.msi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($env:SIGNTOOL) {
+            & $env:SIGNTOOL sign /f "$env:RUNNER_TEMP\cert.pfx" /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 dist\VASSL-windows-x86_64.msi
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          # The in-app updater installs this MSI and refuses it without a published checksum.
+          $hash = (Get-FileHash dist\VASSL-windows-x86_64.msi -Algorithm SHA256).Hash.ToLower()
+          "$hash  VASSL-windows-x86_64.msi" | Out-File -Encoding ascii -NoNewline dist\VASSL-windows-x86_64.msi.sha256
+
+      - name: Clean up signing certificate
+        if: always() && env.WINDOWS_SIGNED == 'true'
+        shell: pwsh
+        run: Remove-Item -LiteralPath "$env:RUNNER_TEMP\cert.pfx" -Force -ErrorAction SilentlyContinue
 
       - name: Zip for the updater
         shell: pwsh
@@ -155,13 +196,14 @@ jobs:
           $hash = (Get-FileHash dist\VASSL-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
           "$hash  VASSL-windows-x86_64.zip" | Out-File -Encoding ascii -NoNewline dist\VASSL-windows-x86_64.zip.sha256
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-x86_64
           path: |
             dist/VASSL-windows-x86_64.zip
             dist/VASSL-windows-x86_64.zip.sha256
             dist/VASSL-windows-x86_64.msi
+            dist/VASSL-windows-x86_64.msi.sha256
 
   publish:
     name: Publish release
@@ -171,11 +213,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: artifacts
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           name: VASSL Tools ${{ github.ref_name }}
           prerelease: ${{ contains(github.ref_name, '-') }}

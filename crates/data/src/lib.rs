@@ -1,3 +1,17 @@
+//! Persistence for VASSL Tools: one SQLite file, reached through a single worker thread.
+//!
+//! # Who may read what
+//!
+//! Every write checks the signed-in user's permission for that module. Reads follow two rules:
+//!
+//! - **Lookup lists** — products, suppliers, projects, prices and stock on hand — are open to
+//!   any signed-in user whose password is current. Other modules need them: a quotation line
+//!   picks a product and its price, a stock movement names a project.
+//! - **Module records** are read only with that module's permission: quotations and their lines
+//!   need Quotations; the audit log and the user list need Admin.
+//!
+//! Nothing can be read while signed out.
+
 pub mod audit;
 pub mod auth;
 pub mod backup;
@@ -24,19 +38,21 @@ use std::{
     thread,
 };
 
-pub use audit::{latest_audit, list_audit, log_audit, AUDIT_PAGE};
+pub use audit::{latest_audit, list_audit, log_audit, AuditPage};
 pub use auth::{
     change_own_password, create_first_admin, create_user, get_user, hash_password, list_users,
     reset_password, set_user_status, sign_in, update_user, update_user_permissions, user_count,
     verify_password, NewUser, UserUpdate,
 };
-pub use backup::{apply_staged_restore, backup_database, stage_restore, staged_restore_path};
+pub use backup::{
+    apply_staged_restore, backup_database, stage_restore, staged_restore_path, DatabaseLock,
+};
 pub use import::import_rows;
 pub use legacy::{find_legacy_database, ImportReport, LegacyImport};
 pub use migrations::migrate;
 pub use price_book::{
-    create_price_entry, delete_price_entry, get_price_entry, latest_price_entries,
-    list_price_entries, list_price_entries_for_product, update_price_entry,
+    create_price_entry, delete_price_entry, get_price_entry, list_price_entries,
+    list_price_entries_for_product, update_price_entry,
 };
 pub use products::{create_product, delete_product, get_product, list_products, update_product};
 pub use projects::{create_project, delete_project, get_project, list_projects, update_project};
@@ -47,7 +63,9 @@ pub use quotations::{
 };
 pub use rusqlite::Connection;
 pub use session::{current_user, require, sign_out, AccessError};
-pub use settings::{load_app_settings, save_app_settings, AppSettings};
+pub use settings::{
+    load_app_settings, save_app_settings, save_settings_group, AppSettings, SettingsGroup,
+};
 pub use stock_entries::{
     create_stock_entry, current_stock_for_product, get_stock_entry, list_stock_entries_for_product,
     stock_on_hand,
@@ -56,7 +74,29 @@ pub use suppliers::{
     create_supplier, delete_supplier, get_supplier, list_suppliers, update_supplier,
 };
 
+/// Where the app writes its daily log files: `<data_local_dir>/VASSL/logs`.
+#[must_use]
+pub fn logs_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("VASSL")
+        .join("logs")
+}
+
+/// Where the app writes its daily log files when pointed at `db_path`.
+#[must_use]
+pub fn logs_dir_for(db_path: &Path) -> PathBuf {
+    match db_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        Some(parent) => parent.join("logs"),
+        None => PathBuf::from("logs"),
+    }
+}
+
 /// Returns the default per-user database path.
+#[must_use]
 pub fn default_db_path() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| PathBuf::from("."))
@@ -104,9 +144,12 @@ pub struct OpenReport {
 #[derive(Clone)]
 pub struct DbExecutor {
     jobs: Sender<Job>,
+    /// Held for as long as any handle to the worker lives, so no other process opens or swaps
+    /// the same database meanwhile.
+    _lock: std::sync::Arc<DatabaseLock>,
 }
 
-type Job = Box<dyn FnOnce(&mut Connection) + Send + 'static>;
+type Job = Box<dyn FnOnce(&mut Connection, &Path) + Send + 'static>;
 
 /// Resolves to the result of a job submitted with [`DbExecutor::submit`].
 #[must_use = "a DbTask does nothing unless awaited"]
@@ -125,16 +168,28 @@ impl<T> Future for DbTask<T> {
 impl DbExecutor {
     /// Opens `path` on a new worker thread and waits until it is migrated and ready, so a broken
     /// database is reported here instead of failing silently later.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read or written.
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         Self::open_with_import(path, None).map(|(db, _)| db)
     }
 
     /// Opens the per-user database, importing the old app's data into it on first run.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read or written.
     pub fn open_default() -> Result<(Self, OpenReport)> {
         Self::open_with_import(default_db_path(), find_legacy_database())
     }
 
     /// Opens `path`, then imports `legacy` into it if it is empty.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the database cannot be read or written.
     pub fn open_with_import(
         path: impl AsRef<Path>,
         legacy: Option<PathBuf>,
@@ -143,13 +198,19 @@ impl DbExecutor {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).context("failed to create database directory")?;
         }
-        let restored_over = backup::apply_staged_restore(&path)?;
+        let lock = std::sync::Arc::new(DatabaseLock::acquire(&path)?);
+        let restored_over = backup::apply_staged_restore(&path).inspect_err(|err| {
+            tracing::error!("could not apply the staged restore: {err:#}");
+        })?;
+        if let Some(kept) = &restored_over {
+            tracing::info!(kept = %kept.display(), "restored a backup; the previous data was kept");
+        }
 
         // ohmyrust:allow UNBOUNDED_CHANNEL reason="jobs are submitted one per user action; a bound would only block the UI thread"
         let (jobs, rx) = mpsc::channel::<Job>();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let worker_path = path.clone();
-        thread::Builder::new()
+        let worker = thread::Builder::new()
             .name("vassl-db-worker".into())
             .spawn(move || db_thread(worker_path, legacy, rx, ready_tx))
             .context("failed to spawn database worker")?;
@@ -161,6 +222,9 @@ impl DbExecutor {
         {
             Ok(import) => import,
             Err(err) => {
+                tracing::error!("database startup failed: {err:#}");
+                drop(jobs);
+                let _ = worker.join();
                 if let Some(kept) = restored_over {
                     return Err(match backup::rollback_restore(&path, &kept) {
                         Ok(()) => err.context(format!(
@@ -177,7 +241,7 @@ impl DbExecutor {
             }
         };
         Ok((
-            Self { jobs },
+            Self { jobs, _lock: lock },
             OpenReport {
                 path,
                 legacy_import,
@@ -192,14 +256,66 @@ impl DbExecutor {
         F: FnOnce(&mut Connection) -> Result<T> + Send + 'static,
     {
         let (tx, rx) = oneshot::channel();
-        let job: Job = Box::new(move |conn: &mut Connection| {
+        let job: Job = Box::new(move |conn: &mut Connection, path: &Path| {
+            // A bug that panics fails only this job: its open transaction is rolled back, the
+            // caller is told, and the worker carries on with the next job.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(conn)))
+                .unwrap_or_else(|payload| {
+                    let message = panic_message(&payload);
+                    tracing::error!(path = %path.display(), "database job panicked: {message}");
+                    recover_panicked_connection(conn, path);
+                    Err(anyhow!(
+                        "That action failed unexpectedly and nothing was saved. \
+                         Details are in the log (Settings › About › Show logs)."
+                    ))
+                });
             // The caller may have stopped waiting (for example the view closed); that is fine.
-            tx.send(f(conn)).ok();
+            tx.send(result).ok();
         });
         // If the worker is gone the job (and its sender) is dropped, which resolves the task
         // with "the database worker stopped".
         self.jobs.send(job).ok();
         DbTask(rx)
+    }
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        s
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.as_str()
+    } else {
+        "unknown panic"
+    }
+}
+
+fn recover_panicked_connection(conn: &mut Connection, path: &Path) {
+    if !conn.is_autocommit() {
+        if let Err(err) = conn.execute_batch("ROLLBACK") {
+            tracing::error!(path = %path.display(), "rollback after panic failed: {err}");
+        }
+    }
+    if !conn.is_autocommit() {
+        let session_user_id = session::current_user(conn).ok().flatten().map(|u| u.id);
+        match open_connection(path) {
+            Ok(fresh) => {
+                if let Some(user_id) = session_user_id {
+                    if let Err(err) = session::start(&fresh, user_id) {
+                        tracing::error!(
+                            path = %path.display(),
+                            "could not restore session after reopening connection: {err:#}"
+                        );
+                    }
+                }
+                *conn = fresh;
+            }
+            Err(err) => {
+                tracing::error!(
+                    path = %path.display(),
+                    "could not reopen database after failed rollback: {err:#}"
+                );
+            }
+        }
     }
 }
 
@@ -212,21 +328,27 @@ fn db_thread(
     let mut conn = match open_connection(&path) {
         Ok(conn) => conn,
         Err(err) => {
+            tracing::error!(path = %path.display(), "could not open the database: {err:#}");
             // Startup is waiting on this channel; if it has gone there is nobody left to tell.
             ready.send(Err(err)).ok();
             return;
         }
     };
     let import = legacy::import_if_fresh(&mut conn, legacy.as_deref());
+    tracing::info!(path = %path.display(), legacy_import = ?import, "database open");
     if ready.send(Ok(import)).is_err() {
         return;
     }
 
     for job in rx {
-        job(&mut conn);
+        job(&mut conn, &path);
     }
+    tracing::info!("database worker stopped");
 }
 
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn open_connection(path: &Path) -> Result<Connection> {
     let conn =
         Connection::open(path).with_context(|| format!("failed to open {}", path.display()))?;
@@ -237,13 +359,19 @@ pub fn open_connection(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
+/// Reads a raw key from the `settings` table.
+pub(crate) fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
     let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
     let mut rows = stmt.query([key])?;
     Ok(rows.next()?.map(|row| row.get(0)).transpose()?)
 }
 
-pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
+/// Writes a raw key to the `settings` table.
+///
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
+pub(crate) fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
     conn.execute(
         "INSERT INTO settings (key, value) VALUES (?1, ?2) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -329,6 +457,44 @@ mod tests {
     }
 
     #[test]
+    fn a_panicking_job_fails_alone_and_the_worker_keeps_going() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("vassl.db");
+        let db = DbExecutor::open(&db_path).unwrap();
+        block_on(db.submit(|conn| create_first_admin(conn, "admin", "secret123"))).unwrap();
+
+        let panicked = db.submit(|conn| -> Result<()> {
+            conn.execute_batch("BEGIN; INSERT INTO settings (key, value) VALUES ('x', 'y');")?;
+            panic!("a bug in a job");
+        });
+        let err = block_on(panicked).unwrap_err();
+        assert!(err.to_string().contains("nothing was saved"), "{err}");
+
+        let after = db.submit(|conn| {
+            let user = session::require(conn, &[])?;
+            assert_eq!(user.username, "admin");
+            get_setting(conn, "x")
+        });
+        assert_eq!(block_on(after).unwrap(), None);
+
+        // Also exercise the recovery helper directly on an open transaction.
+        let mut conn = open_connection(&dir.path().join("direct.db")).unwrap();
+        create_first_admin(&conn, "boss", "secret123").unwrap();
+        conn.execute_batch("BEGIN; INSERT INTO settings (key, value) VALUES ('k', 'v');")
+            .unwrap();
+        assert!(!conn.is_autocommit());
+        recover_panicked_connection(&mut conn, &dir.path().join("direct.db"));
+        assert!(conn.is_autocommit());
+        assert_eq!(get_setting(&conn, "k").unwrap(), None);
+        assert_eq!(
+            session::current_user(&conn)
+                .unwrap()
+                .map(|user| user.username),
+            Some("boss".to_owned())
+        );
+    }
+
+    #[test]
     fn executor_reports_open_failures_instead_of_hiding_them() {
         let dir = tempfile::tempdir().unwrap();
         // A directory cannot be opened as a database file.
@@ -373,5 +539,14 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.downcast_ref::<AccessError>().is_some(), "{err:#}");
+    }
+
+    #[test]
+    fn logs_dir_for_uses_parent_or_current_dir_for_bare_filename() {
+        assert_eq!(
+            logs_dir_for(Path::new("/tmp/dev/vassl.db")),
+            PathBuf::from("/tmp/dev/logs")
+        );
+        assert_eq!(logs_dir_for(Path::new("vassl.db")), PathBuf::from("logs"));
     }
 }

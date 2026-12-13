@@ -94,6 +94,15 @@ pub(crate) struct UserForm {
 }
 
 impl UserForm {
+    /// The field that takes the keyboard when the form opens.
+    pub(crate) fn first_field(&self) -> &Entity<InputState> {
+        if self.state.is_editing() {
+            &self.password
+        } else {
+            &self.username
+        }
+    }
+
     pub fn new(window: &mut Window, cx: &mut App) -> Self {
         Self {
             state: FormState::default(),
@@ -141,7 +150,7 @@ impl UserForm {
         }
     }
 
-    pub fn render(&self, theme: Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {
+    pub fn render(&self, theme: &Theme, save: SaveState, cx: &mut Context<RootView>) -> AnyElement {
         let editing = self.state.is_editing();
         let switch_row = |id: SharedString, label: &'static str, on: bool| {
             Switch::new(id).label(label).checked(on)
@@ -229,7 +238,7 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(user) = self.data.users.find(|user| user.id == id).cloned() else {
+        let Some(user) = self.data.users.get(id).cloned() else {
             return;
         };
         let form = &mut self.user_form;

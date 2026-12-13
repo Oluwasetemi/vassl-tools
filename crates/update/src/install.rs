@@ -135,9 +135,39 @@ fn verify_checksum(published: &str, actual: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Unpacks `archive`, verifies identity/version/signature, and puts it in place of `running_exe`.
-/// Returns the path to start again with.
-pub fn install(archive: &Path, running_exe: &Path, expected_version: &Version) -> Result<PathBuf> {
+/// What the app should do once an update is installed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Installed {
+    /// The new build is in place: start it from this path.
+    Restart(PathBuf),
+    /// Windows Installer is applying the update and starts the app again when it is done; quit
+    /// now so it can replace the program.
+    HandedOff,
+}
+
+/// Installs a downloaded update for `running_exe`.
+///
+/// A zip is unpacked, its identity, version and signature are checked, and it is swapped in
+/// place of the running app. An `.msi` is handed to Windows Installer, which asks for
+/// permission to change Program Files and keeps the install's uninstall and repair records
+/// correct.
+pub fn install(
+    archive: &Path,
+    running_exe: &Path,
+    expected_version: &Version,
+) -> Result<Installed> {
+    if archive
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("msi"))
+    {
+        ensure!(
+            archive.is_file(),
+            "The downloaded installer is missing: {}",
+            archive.display()
+        );
+        run_windows_installer(archive, running_exe)?;
+        return Ok(Installed::HandedOff);
+    }
     let staging = archive
         .parent()
         .context("The update has no folder")?
@@ -162,7 +192,85 @@ pub fn install(archive: &Path, running_exe: &Path, expected_version: &Version) -
     if restart.is_ok() {
         let _ = fs::remove_file(archive);
     }
-    restart
+    restart.map(Installed::Restart)
+}
+
+/// PowerShell helper that waits for the running app PID to exit (aborting if it never exited
+/// so `msiexec` never races with a held database lock), runs `msiexec` quietly, deletes the
+/// downloaded `.msi` only on success (0 or 3010 reboot-required), and restarts the app even if the
+/// installer was cancelled or failed. Paths and PID travel through environment variables so special
+/// characters or `%VAR%` sequences in Windows paths are never re-interpreted by a shell.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+const WINDOWS_INSTALLER_SCRIPT: &str = "\
+$pidVal = [int]$env:VASSL_UPDATE_PID; \
+if ($pidVal -gt 0) { \
+    Wait-Process -Id $pidVal -Timeout 30 -ErrorAction SilentlyContinue; \
+    if (Get-Process -Id $pidVal -ErrorAction SilentlyContinue) { exit 1 } \
+}; \
+$msi = $env:VASSL_UPDATE_MSI; \
+$exe = $env:VASSL_UPDATE_EXE; \
+$p = $null; \
+try { \
+    $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList ('/i \"' + $msi + '\" /passive /norestart') -Wait -PassThru \
+} catch { $p = $null }; \
+if ($p -and ($p.ExitCode -eq 0 -or $p.ExitCode -eq 3010)) { \
+    Remove-Item -LiteralPath $msi -Force -ErrorAction SilentlyContinue \
+}; \
+if (Test-Path -LiteralPath $exe) { Start-Process -FilePath $exe }";
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn powershell_executable(system_root: Option<&std::ffi::OsStr>) -> PathBuf {
+    match system_root.filter(|root| !root.is_empty()) {
+        Some(root) => PathBuf::from(root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe"),
+        None => PathBuf::from("powershell.exe"),
+    }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_installer_command(msi: &Path, exe: &Path, pid: u32) -> std::process::Command {
+    windows_installer_command_with_root(msi, exe, pid, std::env::var_os("SystemRoot").as_deref())
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn windows_installer_command_with_root(
+    msi: &Path,
+    exe: &Path,
+    pid: u32,
+    system_root: Option<&std::ffi::OsStr>,
+) -> std::process::Command {
+    let mut cmd = std::process::Command::new(powershell_executable(system_root));
+    cmd.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-WindowStyle",
+        "Hidden",
+        "-Command",
+        WINDOWS_INSTALLER_SCRIPT,
+    ])
+    .env("VASSL_UPDATE_PID", pid.to_string())
+    .env("VASSL_UPDATE_MSI", msi)
+    .env("VASSL_UPDATE_EXE", exe);
+    cmd
+}
+
+#[cfg(target_os = "windows")]
+fn run_windows_installer(msi: &Path, running_exe: &Path) -> Result<()> {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    windows_installer_command(msi, running_exe, std::process::id())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .context("Could not start Windows Installer")?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn run_windows_installer(_msi: &Path, _running_exe: &Path) -> Result<()> {
+    bail!("Windows installer updates can only be applied on Windows")
 }
 
 /// Swaps the `.app` bundle that holds `running_exe` for the one in `unpacked`.
@@ -437,6 +545,106 @@ mod tests {
     use super::*;
 
     #[test]
+    fn windows_installer_command_installs_quietly_then_restarts() {
+        let msi = Path::new(
+            r"C:\Users\Ana %TEMP% & Co\AppData\Local\VASSL\updates\0.2.0\VASSL-windows-x86_64.msi",
+        );
+        let exe = Path::new(r"C:\Program Files\VASSL Tools\vassl-tools.exe");
+        let cmd = windows_installer_command_with_root(
+            msi,
+            exe,
+            4242,
+            Some(std::ffi::OsStr::new(r"C:\Windows")),
+        );
+        assert_eq!(
+            cmd.get_program(),
+            Path::new(r"C:\Windows")
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe")
+                .as_os_str()
+        );
+        assert_eq!(powershell_executable(None), PathBuf::from("powershell.exe"));
+        let args: Vec<_> = cmd
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                WINDOWS_INSTALLER_SCRIPT,
+            ]
+        );
+        assert!(WINDOWS_INSTALLER_SCRIPT.contains("Wait-Process"));
+        assert!(WINDOWS_INSTALLER_SCRIPT.contains("Get-Process -Id $pidVal"));
+        assert!(WINDOWS_INSTALLER_SCRIPT.contains("try {"));
+        assert!(WINDOWS_INSTALLER_SCRIPT.contains("msiexec.exe"));
+        assert!(WINDOWS_INSTALLER_SCRIPT.contains("3010"));
+        assert!(WINDOWS_INSTALLER_SCRIPT.contains("Remove-Item"));
+        // Restart runs after the exit-code check so declined UAC/failed installs still relaunch.
+        assert!(
+            WINDOWS_INSTALLER_SCRIPT.find("Remove-Item").unwrap()
+                < WINDOWS_INSTALLER_SCRIPT
+                    .find("Start-Process -FilePath $exe")
+                    .unwrap()
+        );
+        let envs: std::collections::HashMap<_, _> = cmd
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_os_string(), v?.to_os_string())))
+            .collect();
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("VASSL_UPDATE_PID"))
+                .map(|v| v.as_os_str()),
+            Some(std::ffi::OsStr::new("4242"))
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("VASSL_UPDATE_MSI"))
+                .map(|v| v.as_os_str()),
+            Some(msi.as_os_str())
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("VASSL_UPDATE_EXE"))
+                .map(|v| v.as_os_str()),
+            Some(exe.as_os_str())
+        );
+    }
+
+    #[test]
+    fn install_rejects_missing_msi() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.msi");
+        let err = install(
+            &missing,
+            &dir.path().join("vassl-tools.exe"),
+            &Version::new(0, 2, 0),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("missing"), "{err:#}");
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn an_msi_is_only_installed_on_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let msi = dir.path().join("VASSL-windows-x86_64.msi");
+        fs::write(&msi, b"not really an msi").unwrap();
+        let err = install(
+            &msi,
+            &dir.path().join("vassl-tools"),
+            &Version::new(0, 2, 0),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("only be applied on Windows"));
+        assert!(msi.exists(), "a refused installer is left alone");
+    }
+
+    #[test]
     fn checksum_accepts_sha256sum_lines_and_rejects_others() {
         let digest = Sha256::digest(b"hello");
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
@@ -495,7 +703,7 @@ mod tests {
         zip_tree(&build, &archive);
 
         let restart = install(&archive, &running, &Version::new(0, 2, 0)).unwrap();
-        assert_eq!(restart, installed);
+        assert_eq!(restart, Installed::Restart(installed.clone()));
         assert_eq!(fs::read_to_string(&running).unwrap(), "new");
         assert!(fs::symlink_metadata(installed.join("Contents/Current"))
             .unwrap()

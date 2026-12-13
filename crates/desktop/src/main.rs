@@ -19,7 +19,13 @@ actions!(vassl_tools, [Quit]);
 const APP_NAME: &str = "VASSL Tools";
 const APP_ID: &str = "dev.oluwasetemi.vassl-tools";
 
+/// Daily log files kept before the oldest is deleted.
+const LOG_FILES_KEPT: usize = 14;
+
 fn main() {
+    // Held until the app exits so buffered log lines are written out.
+    let _log_guard = init_logging();
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "VASSL Tools starting");
     application()
         .with_assets(gpui_kit_assets::Assets)
         .with_quit_mode(QuitMode::LastWindowClosed)
@@ -78,6 +84,66 @@ fn menus() -> Vec<Menu> {
     ]
 }
 
+/// Writes logs to `<data_local_dir>/VASSL/logs/vassl-tools.<date>.log` (or a `logs` folder beside
+/// `VASSL_DB_PATH` when that is set), one file a day, keeping
+/// the last [`LOG_FILES_KEPT`]. `VASSL_LOG` sets the level filter (default `info`). Panics are
+/// logged too, so a crash leaves a trace. Logging never stops the app: if the folder cannot be
+/// created, logs go to stderr only.
+fn init_logging() -> Option<tracing_appender::non_blocking::WorkerGuard> {
+    use tracing_subscriber::{fmt, prelude::*, EnvFilter};
+
+    let filter = EnvFilter::try_from_env("VASSL_LOG").unwrap_or_else(|_| EnvFilter::new("info"));
+    let stderr = fmt::layer().with_writer(std::io::stderr);
+    // A run pointed at another database (development, support) logs beside it, not into the
+    // real log folder.
+    let dir = non_empty_env_path("VASSL_DB_PATH")
+        .map(|db| vassl_tools_data::logs_dir_for(&db))
+        .unwrap_or_else(vassl_tools_data::logs_dir);
+    let file = std::fs::create_dir_all(&dir)
+        .map_err(as_text)
+        .and_then(|()| {
+            tracing_appender::rolling::Builder::new()
+                .rotation(tracing_appender::rolling::Rotation::DAILY)
+                .filename_prefix("vassl-tools")
+                .filename_suffix("log")
+                .max_log_files(LOG_FILES_KEPT)
+                .build(&dir)
+                .map_err(as_text)
+        });
+    let (file_layer, guard) = match file {
+        Ok(appender) => {
+            let (writer, guard) = tracing_appender::non_blocking(appender);
+            (
+                Some(fmt::layer().with_ansi(false).with_writer(writer)),
+                Some(guard),
+            )
+        }
+        Err(err) => {
+            eprintln!(
+                "VASSL Tools could not write logs to {}: {err}",
+                dir.display()
+            );
+            (None, None)
+        }
+    };
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(stderr)
+        .with(file_layer)
+        .init();
+
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!(thread = ?std::thread::current().name(), "panic: {info}");
+        previous(info);
+    }));
+    guard
+}
+
+fn as_text(err: impl std::fmt::Display) -> String {
+    err.to_string()
+}
+
 fn non_empty_env_path(key: &str) -> Option<PathBuf> {
     std::env::var_os(key)
         .filter(|value| !value.is_empty())
@@ -89,14 +155,18 @@ fn non_empty_env_path(key: &str) -> Option<PathBuf> {
 fn open_database() -> Startup {
     let path = non_empty_env_path("VASSL_DB_PATH");
     let legacy = non_empty_env_path("VASSL_LEGACY_DB_PATH");
-    match (path, legacy) {
+    let opened = match (path, legacy) {
         (None, None) => DbExecutor::open_default(),
         // A custom target database must not auto-import real legacy data unless asked explicitly.
         (Some(path), legacy) => DbExecutor::open_with_import(path, legacy),
         (None, Some(legacy)) => {
             DbExecutor::open_with_import(vassl_tools_data::default_db_path(), Some(legacy))
         }
+    };
+    if let Err(err) = &opened {
+        tracing::error!("startup failed: {err:#}");
     }
+    opened
 }
 
 fn open_main_window(startup: Startup, cx: &mut App) {
@@ -122,7 +192,7 @@ fn open_main_window(startup: Startup, cx: &mut App) {
         },
     );
     if let Err(err) = opened {
-        eprintln!("VASSL Tools could not open its window: {err:#}");
+        tracing::error!("VASSL Tools could not open its window: {err:#}");
         cx.quit();
     }
 }
