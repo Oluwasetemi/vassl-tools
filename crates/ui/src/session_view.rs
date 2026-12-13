@@ -177,7 +177,7 @@ impl AuthForm {
     }
 }
 
-fn import_banner(theme: Theme, import: &LegacyImport) -> Option<gpui::AnyElement> {
+fn import_banner(theme: &Theme, import: &LegacyImport) -> Option<gpui::AnyElement> {
     let (tag, text) = match import {
         LegacyImport::Imported(report) => (
             Tag::success()
@@ -243,7 +243,7 @@ pub(crate) fn imported_summary(report: &ImportReport) -> String {
 }
 
 pub(crate) fn auth_screen(
-    theme: Theme,
+    theme: &Theme,
     form: &AuthForm,
     import: Option<&LegacyImport>,
     cx: &mut Context<RootView>,

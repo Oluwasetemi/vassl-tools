@@ -30,6 +30,7 @@ pub(super) fn toolbar(
                         Button::new("import-spreadsheet")
                             .ghost()
                             .small()
+                            .tab_stop(!v.overlay_open)
                             .icon(IconName::FileText)
                             .label("Import spreadsheet")
                             .loading(v.importing)
@@ -43,6 +44,7 @@ pub(super) fn toolbar(
                         Button::new("receive-stock")
                             .secondary()
                             .small()
+                            .tab_stop(!v.overlay_open)
                             .label("Receive stock")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_stock_form(StockDirection::Receive, window, cx);
@@ -53,6 +55,7 @@ pub(super) fn toolbar(
                         Button::new("withdraw-stock")
                             .ghost()
                             .small()
+                            .tab_stop(!v.overlay_open)
                             .label("Withdraw")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_stock_form(StockDirection::Withdraw, window, cx);
@@ -74,6 +77,7 @@ pub(super) fn toolbar(
                     Button::new("sort-suppliers")
                         .ghost()
                         .small()
+                        .tab_stop(!v.overlay_open)
                         .label(if v.supplier_sort_ascending {
                             "A to Z"
                         } else {
@@ -98,6 +102,7 @@ pub(super) fn toolbar(
                     Button::new("refresh-audit")
                         .ghost()
                         .small()
+                        .tab_stop(!v.overlay_open)
                         .icon(IconName::RotateCw)
                         .label("Refresh")
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -124,6 +129,7 @@ pub(super) fn section_table(
         .child(
             Button::new("retry-load")
                 .secondary()
+                .tab_stop(!v.overlay_open)
                 .label("Try again")
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.reload_section(section, window, cx);
@@ -139,19 +145,20 @@ pub(super) fn section_table(
         )
         .into_any_element();
     }
+    let limit = v.row_limit(section);
     let table = match section {
-        Section::Inventory => inventory_table(v),
-        Section::Pricebook => price_table(v),
-        Section::Quotations => quotation_table(v),
-        Section::Projects => project_table(v),
-        Section::Suppliers => supplier_table(v),
+        Section::Inventory => inventory_table(v, limit),
+        Section::Pricebook => price_table(v, limit),
+        Section::Quotations => quotation_table(v, limit),
+        Section::Projects => project_table(v, limit),
+        Section::Suppliers => supplier_table(v, limit),
         Section::AuditLog => super::audit::table(v),
         Section::Home | Section::Settings => return div().into_any_element(),
     };
     if table.rows.is_empty() {
         return empty_table(v, section, cx);
     }
-    record_table(v.theme, section, table, v.row_limit(section), cx)
+    record_table(v.theme, section, table, limit, v.overlay_open, cx)
 }
 
 /// Rows a table draws at first, and how many more each "Show more" adds. Drawing every row of a
@@ -209,6 +216,7 @@ fn empty_table(v: &ViewCtx<'_>, section: Section, cx: &mut Context<RootView>) ->
         .child(
             Button::new("empty-create")
                 .primary()
+                .tab_stop(!v.overlay_open)
                 .label(match section {
                     Section::Inventory => "New product",
                     Section::Pricebook => "New price",
@@ -242,10 +250,11 @@ pub(super) struct RecordRow {
 }
 
 fn record_table(
-    theme: Theme,
+    theme: &Theme,
     section: Section,
     mut table: RecordTable,
     limit: usize,
+    overlay_open: bool,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
     let (shown, mut hidden) = visible_rows(table.rows.len(), limit);
@@ -283,6 +292,7 @@ fn record_table(
             let id = row.id;
             let button = Button::new(SharedString::from(format!("select-{section:?}-{id}")))
                 .small()
+                .tab_stop(!overlay_open)
                 .label(if row.selected { "Selected" } else { "Open" })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.select_record(section, id, window, cx);
@@ -347,6 +357,7 @@ fn record_table(
                         Button::new(SharedString::from(format!("show-more-{section:?}")))
                             .small()
                             .ghost()
+                            .tab_stop(!overlay_open)
                             .label(format!("Show {} more", hidden.min(TABLE_PAGE)))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 *this.table_limits.entry(section).or_insert(TABLE_PAGE) +=
@@ -363,12 +374,12 @@ fn record_table(
         .into_any_element()
 }
 
-fn inventory_table(v: &ViewCtx<'_>) -> RecordTable {
-    let rows = v
-        .data
-        .products
-        .items
+fn inventory_table(v: &ViewCtx<'_>, limit: usize) -> RecordTable {
+    let items = &v.data.products.items;
+    let total = items.len();
+    let rows = items
         .iter()
+        .take(limit)
         .map(|product| {
             let on_hand = v.data.on_hand(product.id);
             let mut subtitle = product.sku.clone();
@@ -397,16 +408,17 @@ fn inventory_table(v: &ViewCtx<'_>) -> RecordTable {
     RecordTable {
         headers: ["Product", "On hand", "Stock"],
         rows,
-        total: None,
+        total: Some(total),
     }
 }
 
-fn price_table(v: &ViewCtx<'_>) -> RecordTable {
-    let rows = v
-        .data
-        .price_entries
-        .items
+fn price_table(v: &ViewCtx<'_>, limit: usize) -> RecordTable {
+    let items = &v.data.price_entries.items;
+    let total = items.len();
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let rows = items
         .iter()
+        .take(limit)
         .map(|entry| {
             let product = v
                 .data
@@ -414,7 +426,7 @@ fn price_table(v: &ViewCtx<'_>) -> RecordTable {
                 .map_or("Unknown product", |product| product.name.as_str());
             let current = v
                 .data
-                .current_price(entry.product_id)
+                .current_price_as_of(entry.product_id, &today)
                 .is_some_and(|current| current.id == entry.id);
             RecordRow {
                 id: entry.id,
@@ -441,16 +453,16 @@ fn price_table(v: &ViewCtx<'_>) -> RecordTable {
     RecordTable {
         headers: ["Product", "Selling price", "Price"],
         rows,
-        total: None,
+        total: Some(total),
     }
 }
 
-fn quotation_table(v: &ViewCtx<'_>) -> RecordTable {
-    let rows = v
-        .data
-        .quotations
-        .items
+fn quotation_table(v: &ViewCtx<'_>, limit: usize) -> RecordTable {
+    let items = &v.data.quotations.items;
+    let total = items.len();
+    let rows = items
         .iter()
+        .take(limit)
         .map(|quotation| {
             let project = v.data.project(quotation.project_id).map_or_else(
                 || "Unknown project".to_owned(),
@@ -473,16 +485,16 @@ fn quotation_table(v: &ViewCtx<'_>) -> RecordTable {
     RecordTable {
         headers: ["Quotation", "Date", "Status"],
         rows,
-        total: None,
+        total: Some(total),
     }
 }
 
-fn project_table(v: &ViewCtx<'_>) -> RecordTable {
-    let rows = v
-        .data
-        .projects
-        .items
+fn project_table(v: &ViewCtx<'_>, limit: usize) -> RecordTable {
+    let items = &v.data.projects.items;
+    let total = items.len();
+    let rows = items
         .iter()
+        .take(limit)
         .map(|project| {
             let quotes = v.data.quotation_count(project.id);
             RecordRow {
@@ -502,11 +514,11 @@ fn project_table(v: &ViewCtx<'_>) -> RecordTable {
     RecordTable {
         headers: ["Project", "Quotations", "Status"],
         rows,
-        total: None,
+        total: Some(total),
     }
 }
 
-fn supplier_table(v: &ViewCtx<'_>) -> RecordTable {
+fn supplier_table(v: &ViewCtx<'_>, limit: usize) -> RecordTable {
     let filter = v.supplier_filter.trim().to_lowercase();
     let matches =
         |text: Option<&String>| text.is_some_and(|text| text.to_lowercase().contains(&filter));
@@ -526,8 +538,10 @@ fn supplier_table(v: &ViewCtx<'_>) -> RecordTable {
     if !v.supplier_sort_ascending {
         suppliers.reverse();
     }
+    let total = suppliers.len();
     let rows = suppliers
         .into_iter()
+        .take(limit)
         .map(|supplier| {
             let linked = v
                 .data
@@ -558,7 +572,7 @@ fn supplier_table(v: &ViewCtx<'_>) -> RecordTable {
     RecordTable {
         headers: ["Supplier", "Phone", "Linked"],
         rows,
-        total: None,
+        total: Some(total),
     }
 }
 

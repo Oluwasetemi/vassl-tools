@@ -6,6 +6,10 @@ use vassl_tools_core::{NewSupplier, Permission, Supplier};
 use crate::{audit::log_audit, session, write};
 
 /// A lookup list: any signed-in user may read it (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, or the database cannot be read or written.
 pub fn list_suppliers(conn: &Connection) -> Result<Vec<Supplier>> {
     session::require(conn, &[])?;
     let mut stmt = conn.prepare(
@@ -31,6 +35,10 @@ pub fn list_suppliers(conn: &Connection) -> Result<Vec<Supplier>> {
     Ok(suppliers)
 }
 
+/// # Errors
+///
+/// Fails when nobody is signed in, the input is refused (the message says why), or the database
+/// cannot be read or written.
 pub fn create_supplier(conn: &Connection, supplier: NewSupplier) -> Result<Supplier> {
     write(conn, |conn| {
         session::require(conn, &[])?;
@@ -64,6 +72,10 @@ pub fn create_supplier(conn: &Connection, supplier: NewSupplier) -> Result<Suppl
     })
 }
 
+/// # Errors
+///
+/// Fails when nobody is signed in, the input is refused (the message says why), or the database
+/// cannot be read or written.
 pub fn update_supplier(conn: &Connection, id: i64, supplier: NewSupplier) -> Result<Supplier> {
     write(conn, |conn| {
         session::require(conn, &[])?;
@@ -89,6 +101,10 @@ pub fn update_supplier(conn: &Connection, id: i64, supplier: NewSupplier) -> Res
     })
 }
 
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, or the database cannot be read or
+/// written.
 pub fn delete_supplier(conn: &Connection, id: i64) -> Result<()> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Delete])?;
@@ -111,7 +127,13 @@ pub fn delete_supplier(conn: &Connection, id: i64) -> Result<()> {
     })
 }
 
+/// A lookup record: any signed-in user may read it (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, `id` does not exist, or the database cannot be read.
 pub fn get_supplier(conn: &Connection, id: i64) -> Result<Supplier> {
+    session::require(conn, &[])?;
     Ok(conn.query_row(
         "SELECT id, name, contact_person, email, phone, address, notes, created_at \
          FROM suppliers WHERE id = ?1",
@@ -223,5 +245,20 @@ mod tests {
                 .preferred_supplier_id,
             None
         );
+
+        let kept = create_supplier(
+            &conn,
+            NewSupplier {
+                name: "Hikvision".into(),
+                contact_person: None,
+                email: None,
+                phone: None,
+                address: None,
+                notes: None,
+            },
+        )
+        .unwrap();
+        crate::sign_out(&conn).unwrap();
+        assert!(get_supplier(&conn, kept.id).is_err());
     }
 }

@@ -45,6 +45,7 @@ pub enum Permission {
 }
 
 impl Permission {
+    #[must_use]
     pub fn describe(self) -> &'static str {
         match self {
             Self::Inventory => "inventory access",
@@ -70,6 +71,7 @@ pub struct AuthUser {
 impl AuthUser {
     /// Single source of truth for authorization: views use it to hide controls and the data
     /// layer uses it to refuse writes.
+    #[must_use]
     pub fn can(&self, permission: Permission) -> bool {
         if self.status != AccountStatus::Active {
             return false;

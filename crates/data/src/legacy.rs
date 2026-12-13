@@ -63,6 +63,7 @@ pub struct ImportReport {
 }
 
 impl ImportReport {
+    #[must_use]
     pub fn count(&self, table: &str) -> usize {
         self.rows
             .iter()
@@ -73,6 +74,7 @@ impl ImportReport {
 
 /// Old database locations, checking `<data_local_dir>/VASSL/0-global/db.sqlite` first and
 /// falling back to channel databases sorted most recently used first.
+#[must_use]
 pub fn legacy_candidates_in(
     data_local_dir: Option<&Path>,
     data_dir: Option<&Path>,
@@ -124,11 +126,13 @@ pub fn legacy_candidates_in(
 }
 
 /// Old database locations under `data_dir`, most recently used first.
+#[must_use]
 pub fn legacy_candidates(data_dir: &Path) -> Vec<PathBuf> {
     legacy_candidates_in(Some(data_dir), Some(data_dir))
 }
 
 /// The old app's database on this machine, if there is one.
+#[must_use]
 pub fn find_legacy_database() -> Option<PathBuf> {
     legacy_candidates_in(
         dirs::data_local_dir().as_deref(),
@@ -139,7 +143,7 @@ pub fn find_legacy_database() -> Option<PathBuf> {
 }
 
 /// Imports `source` into `conn` when `conn` is empty and nothing was imported before.
-pub fn import_if_fresh(conn: &mut Connection, source: Option<&Path>) -> LegacyImport {
+pub(crate) fn import_if_fresh(conn: &mut Connection, source: Option<&Path>) -> LegacyImport {
     let Some(source) = source else {
         return LegacyImport::NotFound;
     };
@@ -183,7 +187,7 @@ fn same_file(conn: &Connection, source: &Path) -> bool {
 }
 
 /// Copies every known table from `source`. All-or-nothing.
-pub fn import(conn: &mut Connection, source: &Path) -> Result<ImportReport> {
+pub(crate) fn import(conn: &mut Connection, source: &Path) -> Result<ImportReport> {
     let source_str = source
         .to_str()
         .context("old database path is not valid UTF-8")?;
@@ -292,11 +296,13 @@ fn repair_dangling_references(conn: &Connection) -> Result<()> {
 /// The legacy app treated `<= 0` and `156` as "use the configured USD→JMD rate".
 /// Normalize those sentinels during legacy import without altering rewrite quotations.
 fn normalize_legacy_exchange_rates(conn: &Connection) -> Result<()> {
-    const DEFAULT_EXCHANGE_RATE_JMD: f64 = 157.5;
     let configured = get_setting(conn, "pricebook.usd_to_jmd_rate")?
-        .and_then(|raw| raw.trim().parse::<f64>().ok())
-        .filter(|rate| rate.is_finite() && *rate > 0.0)
-        .unwrap_or(DEFAULT_EXCHANGE_RATE_JMD);
+        .map(|raw| vassl_tools_core::AppSettings {
+            pricebook_usd_to_jmd_rate: raw,
+            ..Default::default()
+        })
+        .unwrap_or_default()
+        .exchange_rate_jmd();
     conn.execute(
         "UPDATE quotations SET exchange_rate_jmd = ?1 \
          WHERE exchange_rate_jmd <= 0 OR ABS(exchange_rate_jmd - 156.0) < 0.01",

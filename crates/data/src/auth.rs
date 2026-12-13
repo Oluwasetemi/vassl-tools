@@ -24,6 +24,9 @@ pub struct NewUser {
     pub permissions: Permissions,
 }
 
+/// # Errors
+///
+/// Fails when Argon2 cannot hash the password.
 pub fn hash_password(plain: &str) -> Result<String> {
     let salt = SaltString::generate(&mut OsRng);
     Argon2::default()
@@ -32,6 +35,7 @@ pub fn hash_password(plain: &str) -> Result<String> {
         .map_err(|err| anyhow::anyhow!("password hash failed: {err}"))
 }
 
+#[must_use]
 pub fn verify_password(plain: &str, hash: &str) -> bool {
     let Ok(parsed) = PasswordHash::new(hash) else {
         return false;
@@ -48,11 +52,19 @@ fn validate_password(password: &str) -> Result<()> {
     Ok(())
 }
 
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
 pub fn user_count(conn: &Connection) -> Result<i64> {
     Ok(conn.query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))?)
 }
 
 /// Every account, oldest first. Requires administrator rights.
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, or the database cannot be read or
+/// written.
 pub fn list_users(conn: &Connection) -> Result<Vec<AuthUser>> {
     session::require(conn, &[Permission::Admin])?;
     let mut stmt = conn.prepare(&format!("SELECT {USER_COLUMNS} FROM users ORDER BY id"))?;
@@ -105,7 +117,8 @@ fn sign_in_at(
         None => {
             // Spend the same hashing work as the found-user path so usernames cannot be probed.
             if let Some(dummy) = dummy_hash() {
-                verify_password(password, dummy);
+                // Only the time spent matters here, not the answer.
+                let _ = verify_password(password, dummy);
             }
             None
         }
@@ -120,7 +133,7 @@ fn sign_in_at(
     failures.clear(&key);
     drop(failures);
     session::start(conn, id)?;
-    Ok(Some(get_user(conn, id)?))
+    Ok(Some(get_user_unchecked(conn, id)?))
 }
 
 /// The active account named `username`: the exact spelling first, then ignoring case if only
@@ -192,7 +205,7 @@ fn lockout_delay(failures: u32) -> Option<std::time::Duration> {
 fn describe_wait(wait: std::time::Duration) -> String {
     let secs = wait.as_secs().max(1);
     if secs < 60 {
-        format!("{secs} seconds")
+        format!("{secs} second{}", if secs == 1 { "" } else { "s" })
     } else {
         let minutes = secs.div_ceil(60);
         format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" })
@@ -207,6 +220,11 @@ fn dummy_hash() -> Option<&'static str> {
 }
 
 /// Creates the first administrator on an empty database and signs them in.
+///
+/// # Errors
+///
+/// Fails when the input is refused (the message says why), or the database cannot be read or
+/// written.
 pub fn create_first_admin(conn: &Connection, username: &str, password: &str) -> Result<AuthUser> {
     write(conn, |conn| {
         if user_count(conn)? > 0 {
@@ -223,7 +241,7 @@ pub fn create_first_admin(conn: &Connection, username: &str, password: &str) -> 
             false,
         )?;
         session::start(conn, id)?;
-        let user = get_user(conn, id)?;
+        let user = get_user_unchecked(conn, id)?;
         log_audit(conn, "users", id, "create", None::<&AuthUser>, Some(&user))?;
         Ok(user)
     })
@@ -231,11 +249,16 @@ pub fn create_first_admin(conn: &Connection, username: &str, password: &str) -> 
 
 /// Creates a user. Requires administrator rights. New staff accounts must change their
 /// temporary password at first sign-in.
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks administrator rights, the username is too short or already
+/// taken, the password is too short, or the database cannot be read or written.
 pub fn create_user(conn: &Connection, user: &NewUser) -> Result<AuthUser> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Admin])?;
         let id = insert_user(conn, user, !user.is_admin)?;
-        let created = get_user(conn, id)?;
+        let created = get_user_unchecked(conn, id)?;
         log_audit(
             conn,
             "users",
@@ -293,6 +316,11 @@ fn insert_user(conn: &Connection, user: &NewUser, must_change_password: bool) ->
 }
 
 /// Changes a non-admin user's grants. Requires administrator rights.
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn update_user_permissions(
     conn: &Connection,
     id: i64,
@@ -300,7 +328,7 @@ pub fn update_user_permissions(
 ) -> Result<AuthUser> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Admin])?;
-        let old = get_user(conn, id)?;
+        let old = get_user_unchecked(conn, id)?;
         let changed = conn.execute(
             "UPDATE users SET can_inventory = ?1, can_pricebook = ?2, can_quotations = ?3, \
              allow_delete = ?4, allow_price_edit = ?5 WHERE id = ?6 AND is_admin = 0",
@@ -316,7 +344,7 @@ pub fn update_user_permissions(
         if changed == 0 {
             bail!("Administrator permissions cannot be changed.");
         }
-        let updated = get_user(conn, id)?;
+        let updated = get_user_unchecked(conn, id)?;
         log_audit(
             conn,
             "users",
@@ -330,18 +358,29 @@ pub fn update_user_permissions(
 }
 
 /// Activates or deactivates a non-admin user. Requires administrator rights.
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn set_user_status(conn: &Connection, id: i64, status: AccountStatus) -> Result<AuthUser> {
     write(conn, |conn| {
         session::require(conn, &[Permission::Admin])?;
-        let old = get_user(conn, id)?;
+        let old = get_user_unchecked(conn, id)?;
+        if old.is_admin {
+            if status == AccountStatus::Deactivated {
+                bail!("Administrator accounts cannot be deactivated.");
+            }
+            bail!("Administrator accounts cannot be changed here.");
+        }
         let changed = conn.execute(
             "UPDATE users SET is_active = ?1 WHERE id = ?2 AND is_admin = 0",
             params![status == AccountStatus::Active, id],
         )?;
         if changed == 0 {
-            bail!("Administrator accounts cannot be deactivated.");
+            bail!("Administrator accounts cannot be changed here.");
         }
-        let updated = get_user(conn, id)?;
+        let updated = get_user_unchecked(conn, id)?;
         let action = match status {
             AccountStatus::Active => "reactivate",
             AccountStatus::Deactivated => "deactivate",
@@ -362,9 +401,15 @@ pub struct UserUpdate {
 
 /// Applies `update` to a non-admin account in one transaction: either all of it is saved or
 /// none. Requires administrator rights.
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks the permission it needs, the input is refused (the message
+/// says why), or the database cannot be read or written.
 pub fn update_user(conn: &Connection, id: i64, update: &UserUpdate) -> Result<AuthUser> {
     write(conn, |conn| {
-        let current = get_user(conn, id)?;
+        session::require(conn, &[Permission::Admin])?;
+        let current = get_user_unchecked(conn, id)?;
         if current.is_admin {
             bail!("Administrator accounts cannot be changed here.");
         }
@@ -377,9 +422,7 @@ pub fn update_user(conn: &Connection, id: i64, update: &UserUpdate) -> Result<Au
         if let Some(password) = &update.temporary_password {
             reset_password(conn, id, password)?;
         }
-        // Nothing changed still has to be allowed only for administrators.
-        session::require(conn, &[Permission::Admin])?;
-        get_user(conn, id)
+        get_user_unchecked(conn, id)
     })
 }
 
@@ -396,7 +439,8 @@ pub fn reset_password(conn: &Connection, id: i64, password: &str) -> Result<()> 
     validate_password(password)?;
     write(conn, |conn| {
         session::require(conn, &[Permission::Admin])?;
-        if get_user(conn, id)?.is_admin {
+        let target = get_user_unchecked(conn, id)?;
+        if target.is_admin {
             bail!("An administrator's password can only be changed by them, in Settings.");
         }
         let hash = hash_password(password)?;
@@ -409,11 +453,19 @@ pub fn reset_password(conn: &Connection, id: i64, password: &str) -> Result<()> 
             bail!("user {id} not found");
         }
         log_audit(conn, "users", id, "reset_password", None::<&AuthUser>, None)?;
+        if let Ok(mut guard) = failures().lock() {
+            guard.clear(&target.username.to_lowercase());
+        }
         Ok(())
     })
 }
 
 /// Changes the signed-in user's own password.
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, the input is refused (the message says why), or the database
+/// cannot be read or written.
 pub fn change_own_password(
     conn: &Connection,
     old_password: &str,
@@ -445,11 +497,22 @@ pub fn change_own_password(
             None::<&AuthUser>,
             None,
         )?;
-        get_user(conn, user.id)
+        get_user_unchecked(conn, user.id)
     })
 }
 
+/// Requires administrator rights (see the crate's read policy).
+///
+/// # Errors
+///
+/// Fails when the signed-in user lacks administrator rights, `id` does not exist, or the database
+/// cannot be read.
 pub fn get_user(conn: &Connection, id: i64) -> Result<AuthUser> {
+    session::require(conn, &[Permission::Admin])?;
+    get_user_unchecked(conn, id)
+}
+
+pub(crate) fn get_user_unchecked(conn: &Connection, id: i64) -> Result<AuthUser> {
     find_user(conn, id)?.with_context(|| format!("user {id} not found"))
 }
 
@@ -741,5 +804,113 @@ mod tests {
         let admin = crate::session::current_user(&conn).unwrap().unwrap();
         let err = reset_password(&conn, admin.id, "another1").unwrap_err();
         assert!(err.to_string().contains("only be changed by them"), "{err}");
+    }
+
+    #[test]
+    fn get_user_and_update_user_enforce_admin_access_before_target_checks() {
+        let conn = signed_in_conn();
+        let admin = crate::session::current_user(&conn).unwrap().unwrap();
+        let staff = create_user(
+            &conn,
+            &NewUser {
+                username: "staff_reader".into(),
+                password: "secret123".into(),
+                is_admin: false,
+                permissions: Permissions::ALL,
+            },
+        )
+        .unwrap();
+
+        sign_out(&conn).unwrap();
+        assert!(matches!(
+            get_user(&conn, staff.id)
+                .unwrap_err()
+                .downcast_ref::<crate::AccessError>(),
+            Some(crate::AccessError::SignedOut)
+        ));
+        assert!(matches!(
+            update_user(
+                &conn,
+                admin.id,
+                &UserUpdate {
+                    permissions: Permissions::ALL,
+                    status: AccountStatus::Active,
+                    temporary_password: None,
+                },
+            )
+            .unwrap_err()
+            .downcast_ref::<crate::AccessError>(),
+            Some(crate::AccessError::SignedOut)
+        ));
+
+        sign_in(&conn, "staff_reader", "secret123")
+            .unwrap()
+            .unwrap();
+        change_own_password(&conn, "secret123", "staffpass1").unwrap();
+        assert!(matches!(
+            get_user(&conn, staff.id)
+                .unwrap_err()
+                .downcast_ref::<crate::AccessError>(),
+            Some(crate::AccessError::Denied(Permission::Admin))
+        ));
+        assert!(matches!(
+            update_user(
+                &conn,
+                999_999,
+                &UserUpdate {
+                    permissions: Permissions::ALL,
+                    status: AccountStatus::Active,
+                    temporary_password: None,
+                },
+            )
+            .unwrap_err()
+            .downcast_ref::<crate::AccessError>(),
+            Some(crate::AccessError::Denied(Permission::Admin))
+        ));
+    }
+
+    #[test]
+    fn password_reset_clears_lockout_and_wait_message_is_grammatical() {
+        assert_eq!(describe_wait(std::time::Duration::from_secs(1)), "1 second");
+        assert_eq!(
+            describe_wait(std::time::Duration::from_secs(2)),
+            "2 seconds"
+        );
+
+        let conn = signed_in_conn();
+        let admin = crate::session::current_user(&conn).unwrap().unwrap();
+        let staff = create_user(
+            &conn,
+            &NewUser {
+                username: "locked_staff".into(),
+                password: "password1".into(),
+                is_admin: false,
+                permissions: Permissions::default(),
+            },
+        )
+        .unwrap();
+        sign_out(&conn).unwrap();
+
+        let now = std::time::Instant::now();
+        for _ in 0..FREE_ATTEMPTS {
+            assert!(sign_in_at(&conn, "locked_staff", "wrong", now)
+                .unwrap()
+                .is_none());
+        }
+        assert!(sign_in_at(&conn, "locked_staff", "password1", now).is_err());
+
+        sign_in(&conn, "admin", "secret123").unwrap().unwrap();
+        let active_err = set_user_status(&conn, admin.id, AccountStatus::Active).unwrap_err();
+        assert!(
+            active_err.to_string().contains("cannot be changed"),
+            "{active_err}"
+        );
+        reset_password(&conn, staff.id, "freshpass1").unwrap();
+        sign_out(&conn).unwrap();
+
+        let signed = sign_in_at(&conn, "locked_staff", "freshpass1", now)
+            .unwrap()
+            .unwrap();
+        assert!(signed.must_change_password);
     }
 }
