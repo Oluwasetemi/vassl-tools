@@ -327,6 +327,23 @@ pub(crate) fn visible_nav(
         .collect()
 }
 
+/// The page Settings should show for `query`: the selected page while it still matches,
+/// otherwise the first page left in the navigation. `None` when nothing matches.
+pub(crate) fn shown_page(
+    selected: SettingsPage,
+    query: &str,
+    user: &AuthUser,
+) -> Option<SettingsPage> {
+    let pages: Vec<_> = visible_nav(query, user)
+        .into_iter()
+        .flat_map(|(_, pages)| pages)
+        .collect();
+    pages
+        .contains(&selected)
+        .then_some(selected)
+        .or_else(|| pages.first().copied())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,6 +370,33 @@ mod tests {
                 .iter()
                 .any(|(_, pages)| pages.contains(&page)));
         }
+    }
+
+    #[test]
+    fn search_shows_the_selected_page_while_it_matches_else_the_first_match() {
+        let admin = user(true);
+        assert_eq!(
+            shown_page(SettingsPage::General, "", &admin),
+            Some(SettingsPage::General)
+        );
+        // "logs" only matches the About page's Show logs row.
+        assert_eq!(
+            shown_page(SettingsPage::General, "logs", &admin),
+            Some(SettingsPage::About)
+        );
+        assert_eq!(
+            shown_page(SettingsPage::About, "logs", &admin),
+            Some(SettingsPage::About)
+        );
+        assert_eq!(
+            shown_page(SettingsPage::General, "zzzz-nothing", &admin),
+            None
+        );
+        // A staff member is never sent to an admin page, even by a search that names it.
+        assert_ne!(
+            shown_page(SettingsPage::General, "backup", &user(false)),
+            Some(SettingsPage::Data)
+        );
     }
 
     #[test]

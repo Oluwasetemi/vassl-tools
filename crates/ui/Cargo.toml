@@ -18,3 +18,7 @@ vassl-tools-update.workspace = true
 futures-util.workspace = true
 semver.workspace = true
 dirs.workspace = true
+
+[dev-dependencies]
+futures-executor.workspace = true
+gpui = { workspace = true, features = ["test-support"] }

@@ -10,6 +10,8 @@ mod nav;
 mod search;
 mod session_view;
 mod settings_pages;
+#[cfg(test)]
+mod settings_tests;
 mod theme;
 mod updates;
 mod views;
@@ -215,6 +217,35 @@ impl RootView {
                     this.table_limits.remove(&Section::AuditLog);
                     this.reload_section(Section::AuditLog, window, cx);
                 }
+            },
+        ));
+        // Searching Settings selects the page it shows, so Save, errors and a cleared search all
+        // follow what is on screen. Enter opens that page in full, without needing a mouse.
+        let settings_search = view.settings_form.search.clone();
+        view._subscriptions.push(cx.subscribe_in(
+            &settings_search,
+            window,
+            |this, search, event: &InputEvent, window, cx| {
+                let submitted = matches!(event, InputEvent::PressEnter { .. });
+                if !submitted && !matches!(event, InputEvent::Change) {
+                    return;
+                }
+                let Some(user) = &this.session else {
+                    return;
+                };
+                let query = search.read(cx).value().to_string();
+                let Some(page) = settings_pages::shown_page(this.settings_form.page, &query, user)
+                else {
+                    return;
+                };
+                if page != this.settings_form.page {
+                    this.settings_form.page = page;
+                    this.settings_form.state.error = None;
+                }
+                if submitted {
+                    search.update(cx, |input, cx| input.set_value("", window, cx));
+                }
+                cx.notify();
             },
         ));
         view.schedule_update_check(window, cx);
