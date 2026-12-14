@@ -5,6 +5,8 @@ mod app;
 mod collection;
 mod components;
 mod data_tools;
+#[cfg(test)]
+mod dialog_tests;
 mod forms;
 mod nav;
 mod search;

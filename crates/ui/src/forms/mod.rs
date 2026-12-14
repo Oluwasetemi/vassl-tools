@@ -6,6 +6,7 @@ mod price;
 mod product;
 mod project;
 mod quotation;
+mod reveal;
 mod settings;
 mod stock;
 mod supplier;
@@ -16,14 +17,17 @@ pub(crate) use price::PriceForm;
 pub(crate) use product::ProductForm;
 pub(crate) use project::ProjectForm;
 pub(crate) use quotation::QuotationForm;
+use reveal::Reveal;
+#[cfg(test)]
+pub(crate) use reveal::FOCUSED;
 pub(crate) use settings::{role as user_role, SettingsForm};
 pub(crate) use stock::{StockDirection, StockForm};
 pub(crate) use supplier::SupplierForm;
 pub(crate) use user::{grants_summary, UserForm};
 
 use gpui::{
-    div, prelude::*, px, relative, AnyElement, App, ClickEvent, Context, Entity, FontWeight,
-    SharedString, Window,
+    div, prelude::*, px, relative, AnyElement, App, ClickEvent, Context, Entity, FontWeight, Point,
+    ScrollHandle, SharedString, Window,
 };
 use gpui_component::{
     button::{Button, ButtonVariants},
@@ -59,16 +63,26 @@ pub(crate) struct FormState {
     /// The record being edited, or `None` when creating one.
     pub editing: Option<i64>,
     pub error: Option<String>,
+    /// How far the dialog's fields are scrolled.
+    pub scroll: ScrollHandle,
 }
 
 impl FormState {
+    /// Wraps a control of this form so that tabbing to it scrolls it into view.
+    #[track_caller]
+    pub fn reveal(&self, control: impl IntoElement) -> Reveal {
+        Reveal::new(&self.scroll, control)
+    }
+
     pub fn open_new(&mut self) {
+        self.scroll.set_offset(Point::default());
         self.open = true;
         self.editing = None;
         self.error = None;
     }
 
     pub fn open_edit(&mut self, id: i64) {
+        self.scroll.set_offset(Point::default());
         self.open = true;
         self.editing = Some(id);
         self.error = None;
@@ -224,6 +238,11 @@ pub(crate) struct FormFrame {
     pub width: f32,
 }
 
+/// Space around the scrolling form body for a field's focus ring.
+const RING_ROOM: f32 = 4.;
+/// Space to the right of the fields for the scrollbar, taken from the dialog's padding.
+const SCROLLBAR_ROOM: f32 = 16.;
+
 /// A centred modal with a header, the form body, the error and Cancel/Save buttons.
 pub(crate) fn form_overlay(
     frame: FormFrame,
@@ -291,15 +310,42 @@ pub(crate) fn form_overlay(
                         ),
                 )
                 .child(
-                    v_flex().flex_1().overflow_hidden().child(
-                        div().flex_1().overflow_hidden().child(
-                            v_flex()
-                                .size_full()
-                                .overflow_y_scrollbar()
-                                .pr(px(4.))
-                                .child(body),
+                    // A focused field draws its ring outside its border, and the scroll area
+                    // clips at its edge: pad inside it, and pull it out by as much so the
+                    // fields stay in line with the title and buttons. The scrollbar gets the
+                    // dialog's right padding, so it does not cover the fields.
+                    v_flex()
+                        .flex_1()
+                        .my(px(-RING_ROOM))
+                        .ml(px(-RING_ROOM))
+                        .mr(px(-SCROLLBAR_ROOM))
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .flex_1()
+                                .relative()
+                                .overflow_hidden()
+                                .child(
+                                    // The scroll area stays in normal flow, so a short form's
+                                    // content still gives the dialog its height.
+                                    div()
+                                        .id(SharedString::from(format!("{}-body", frame.id)))
+                                        .size_full()
+                                        .flex()
+                                        .flex_col()
+                                        .overflow_y_scroll()
+                                        .track_scroll(&form.scroll)
+                                        .child(
+                                            v_flex()
+                                                .flex_none()
+                                                .min_h_full()
+                                                .p(px(RING_ROOM))
+                                                .pr(px(SCROLLBAR_ROOM))
+                                                .child(body),
+                                        ),
+                                )
+                                .vertical_scrollbar(&form.scroll),
                         ),
-                    ),
                 )
                 .when_some(form.error.clone(), |this, error| {
                     this.child(div().flex_none().child(error_tag(error)))

@@ -151,67 +151,71 @@ impl ProjectForm {
                     field()
                         .label("Project name")
                         .required(true)
-                        .child(Input::new(&self.name)),
+                        .child(self.state.reveal(Input::new(&self.name))),
                 )
                 .child(
                     field()
                         .label("Client")
                         .required(true)
-                        .child(Input::new(&self.client_name)),
+                        .child(self.state.reveal(Input::new(&self.client_name))),
                 )
                 .child(
                     field()
                         .label("Client address")
                         .col_span(2)
-                        .child(Input::new(&self.client_address)),
+                        .child(self.state.reveal(Input::new(&self.client_address))),
                 )
                 .child(
                     field()
                         .label("Attention")
-                        .child(Input::new(&self.client_attn)),
+                        .child(self.state.reveal(Input::new(&self.client_attn))),
                 )
                 .child(
                     field()
                         .label("Telephone")
-                        .child(Input::new(&self.client_tel)),
+                        .child(self.state.reveal(Input::new(&self.client_tel))),
                 )
                 .child(
                     field()
                         .label("Client contact")
-                        .child(Input::new(&self.client_contact)),
+                        .child(self.state.reveal(Input::new(&self.client_contact))),
                 )
                 .child(
                     field()
                         .label("VASSL contact")
-                        .child(Input::new(&self.vassl_contact)),
+                        .child(self.state.reveal(Input::new(&self.vassl_contact))),
                 )
                 .child(
                     field()
                         .label("Technicians")
                         .col_span(2)
-                        .child(Input::new(&self.technicians)),
+                        .child(self.state.reveal(Input::new(&self.technicians))),
                 )
                 .child(
                     field()
                         .label("Description")
                         .col_span(2)
-                        .child(Input::new(&self.description)),
+                        .child(self.state.reveal(Input::new(&self.description))),
                 )
-                .child(field().label("Status").child(Select::new(&self.status)))
+                .child(
+                    field()
+                        .label("Status")
+                        .child(self.state.reveal(Select::new(&self.status))),
+                )
                 .child(
                     field()
                         .label("Started")
-                        .child(Input::new(&self.date_started)),
+                        .child(self.state.reveal(Input::new(&self.date_started))),
                 )
                 .child(
                     field()
                         .label("Completed")
-                        .child(Input::new(&self.date_completed)),
+                        .child(self.state.reveal(Input::new(&self.date_completed))),
                 )
                 .child(
                     field()
                         .label("Signed off")
-                        .child(Input::new(&self.signedoff_date)),
+                        .child(self.state.reveal(Input::new(&self.signedoff_date))),
                 ),
             close_handler(cx, |this| &mut this.project_form.state),
             save_handler(cx, RootView::submit_project_form),

@@ -103,13 +103,33 @@ impl SupplierForm {
                     field()
                         .label("Name")
                         .required(true)
-                        .child(Input::new(&self.name)),
+                        .child(self.state.reveal(Input::new(&self.name))),
                 )
-                .child(field().label("Contact").child(Input::new(&self.contact)))
-                .child(field().label("Email").child(Input::new(&self.email)))
-                .child(field().label("Phone").child(Input::new(&self.phone)))
-                .child(field().label("Address").child(Input::new(&self.address)))
-                .child(field().label("Notes").child(Input::new(&self.notes))),
+                .child(
+                    field()
+                        .label("Contact")
+                        .child(self.state.reveal(Input::new(&self.contact))),
+                )
+                .child(
+                    field()
+                        .label("Email")
+                        .child(self.state.reveal(Input::new(&self.email))),
+                )
+                .child(
+                    field()
+                        .label("Phone")
+                        .child(self.state.reveal(Input::new(&self.phone))),
+                )
+                .child(
+                    field()
+                        .label("Address")
+                        .child(self.state.reveal(Input::new(&self.address))),
+                )
+                .child(
+                    field()
+                        .label("Notes")
+                        .child(self.state.reveal(Input::new(&self.notes))),
+                ),
             close_handler(cx, |this| &mut this.supplier_form.state),
             save_handler(cx, RootView::submit_supplier_form),
         )
