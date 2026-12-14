@@ -164,7 +164,10 @@ fn logo() -> impl IntoElement {
             include_bytes!("../../assets/logo-mark.png").to_vec(),
         ))
     });
-    img(MARK.clone()).flex_shrink_0().size(px(30.))
+    img(MARK.clone())
+        .flex_shrink_0()
+        .size(px(30.))
+        .debug_selector(|| "sidebar-logo".into())
 }
 
 // ---- search and new -----------------------------------------------------------------------

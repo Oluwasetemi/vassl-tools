@@ -87,9 +87,11 @@ impl LineItemForm {
                 .columns(2)
                 .child(
                     field().label("Product").col_span(2).child(
-                        Select::new(&self.product)
-                            .placeholder("Custom line (no product)")
-                            .cleanable(true),
+                        self.state.reveal(
+                            Select::new(&self.product)
+                                .placeholder("Custom line (no product)")
+                                .cleanable(true),
+                        ),
                     ),
                 )
                 .child(
@@ -97,25 +99,29 @@ impl LineItemForm {
                         .label("Description")
                         .required(true)
                         .col_span(2)
-                        .child(Input::new(&self.description)),
+                        .child(self.state.reveal(Input::new(&self.description))),
                 )
                 .child(
                     field()
                         .label("Quantity")
                         .required(true)
-                        .child(Input::new(&self.quantity)),
+                        .child(self.state.reveal(Input::new(&self.quantity))),
                 )
-                .child(field().label("Unit").child(Input::new(&self.unit)))
+                .child(
+                    field()
+                        .label("Unit")
+                        .child(self.state.reveal(Input::new(&self.unit))),
+                )
                 .child(
                     field()
                         .label("Unit price USD")
                         .required(true)
-                        .child(Input::new(&self.unit_price)),
+                        .child(self.state.reveal(Input::new(&self.unit_price))),
                 )
                 .child(
                     field()
                         .label("Line discount %")
-                        .child(Input::new(&self.discount)),
+                        .child(self.state.reveal(Input::new(&self.discount))),
                 )
                 .child(
                     field()

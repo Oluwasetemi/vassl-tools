@@ -117,32 +117,43 @@ impl PriceForm {
             v_form()
                 .columns(2)
                 .child(
-                    field()
-                        .label("Product")
-                        .required(true)
-                        .col_span(2)
-                        .child(Select::new(&self.product).placeholder("Choose a product")),
+                    field().label("Product").required(true).col_span(2).child(
+                        self.state
+                            .reveal(Select::new(&self.product).placeholder("Choose a product")),
+                    ),
                 )
-                .child(field().label("Quantity").child(Input::new(&self.quantity)))
+                .child(
+                    field()
+                        .label("Quantity")
+                        .child(self.state.reveal(Input::new(&self.quantity))),
+                )
                 .child(
                     field()
                         .label("Cost price USD")
                         .required(true)
-                        .child(Input::new(&self.cost)),
+                        .child(self.state.reveal(Input::new(&self.cost))),
                 )
                 .child(
                     field()
                         .label("Markup percent")
-                        .child(Input::new(&self.markup)),
+                        .child(self.state.reveal(Input::new(&self.markup))),
                 )
                 .child(
                     field()
                         .label("Effective date")
                         .description("YYYY-MM-DD")
-                        .child(Input::new(&self.effective_date)),
+                        .child(self.state.reveal(Input::new(&self.effective_date))),
                 )
-                .child(field().label("Currency").child(Input::new(&self.currency)))
-                .child(field().label("Notes").child(Input::new(&self.notes))),
+                .child(
+                    field()
+                        .label("Currency")
+                        .child(self.state.reveal(Input::new(&self.currency))),
+                )
+                .child(
+                    field()
+                        .label("Notes")
+                        .child(self.state.reveal(Input::new(&self.notes))),
+                ),
             close_handler(cx, |this| &mut this.price_form.state),
             save_handler(cx, RootView::submit_price_form),
         )

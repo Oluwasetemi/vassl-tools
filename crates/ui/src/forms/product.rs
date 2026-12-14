@@ -195,59 +195,83 @@ impl ProductForm {
                         .label("Name")
                         .required(true)
                         .col_span(2)
-                        .child(Input::new(&self.name)),
+                        .child(self.state.reveal(Input::new(&self.name))),
                 )
                 .child(
                     field()
                         .label("SKU")
                         .description("Made from part/model number or the name when blank.")
-                        .child(Input::new(&self.sku)),
+                        .child(self.state.reveal(Input::new(&self.sku))),
                 )
-                .child(field().label("Category").child(Input::new(&self.category)))
-                .child(field().label("Model number").child(Input::new(&self.model)))
-                .child(field().label("Part number").child(Input::new(&self.part)))
-                .child(field().label("Unit").child(Input::new(&self.unit)))
+                .child(
+                    field()
+                        .label("Category")
+                        .child(self.state.reveal(Input::new(&self.category))),
+                )
+                .child(
+                    field()
+                        .label("Model number")
+                        .child(self.state.reveal(Input::new(&self.model))),
+                )
+                .child(
+                    field()
+                        .label("Part number")
+                        .child(self.state.reveal(Input::new(&self.part))),
+                )
+                .child(
+                    field()
+                        .label("Unit")
+                        .child(self.state.reveal(Input::new(&self.unit))),
+                )
                 .child(
                     field()
                         .label("Minimum stock")
                         .description("Restock alerts start at this level.")
-                        .child(Input::new(&self.min_stock)),
+                        .child(self.state.reveal(Input::new(&self.min_stock))),
                 )
-                .child(field().label("Duty percent").child(Input::new(&self.duty)))
+                .child(
+                    field()
+                        .label("Duty percent")
+                        .child(self.state.reveal(Input::new(&self.duty))),
+                )
                 .child(
                     field().label("Preferred supplier").child(
-                        Select::new(&self.supplier)
-                            .placeholder("None")
-                            .cleanable(true),
+                        self.state.reveal(
+                            Select::new(&self.supplier)
+                                .placeholder("None")
+                                .cleanable(true),
+                        ),
                     ),
                 )
                 .child(
                     field()
                         .label("Description")
                         .col_span(2)
-                        .child(Input::new(&self.description)),
+                        .child(self.state.reveal(Input::new(&self.description))),
                 )
                 .child(
                     field().label("Lifecycle").child(
-                        Checkbox::new("product-end-of-life")
-                            .label("End of life")
-                            .checked(self.end_of_life)
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                this.product_form.end_of_life = *checked;
-                                cx.notify();
-                            })),
+                        self.state.reveal(
+                            Checkbox::new("product-end-of-life")
+                                .label("End of life")
+                                .checked(self.end_of_life)
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.product_form.end_of_life = *checked;
+                                    cx.notify();
+                                })),
+                        ),
                     ),
                 )
                 .child(
                     field()
                         .label("Replacement")
-                        .child(Input::new(&self.replacement)),
+                        .child(self.state.reveal(Input::new(&self.replacement))),
                 )
                 .child(
                     field()
                         .label("Notes")
                         .col_span(2)
-                        .child(Input::new(&self.notes)),
+                        .child(self.state.reveal(Input::new(&self.notes))),
                 ),
             close_handler(cx, |this| &mut this.product_form.state),
             save_handler(cx, RootView::submit_product_form),

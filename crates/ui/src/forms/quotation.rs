@@ -133,45 +133,52 @@ impl QuotationForm {
             v_form()
                 .columns(2)
                 .child(
-                    field()
-                        .label("Project")
-                        .required(true)
-                        .col_span(2)
-                        .child(Select::new(&self.project).placeholder("Choose a project")),
+                    field().label("Project").required(true).col_span(2).child(
+                        self.state
+                            .reveal(Select::new(&self.project).placeholder("Choose a project")),
+                    ),
                 )
                 .child(
                     field()
                         .label("Reference")
                         .required(true)
-                        .child(Input::new(&self.reference)),
+                        .child(self.state.reveal(Input::new(&self.reference))),
                 )
-                .child(field().label("Status").child(Select::new(&self.status)))
+                .child(
+                    field()
+                        .label("Status")
+                        .child(self.state.reveal(Select::new(&self.status))),
+                )
                 .child(
                     field()
                         .label("Quotation date")
-                        .child(Input::new(&self.date)),
+                        .child(self.state.reveal(Input::new(&self.date))),
                 )
                 .child(
                     field()
                         .label("Exchange rate (J$ per US$)")
-                        .child(Input::new(&self.rate)),
+                        .child(self.state.reveal(Input::new(&self.rate))),
                 )
                 .child(
                     field()
                         .label("Discount percent")
-                        .child(Input::new(&self.discount)),
+                        .child(self.state.reveal(Input::new(&self.discount))),
                 )
-                .child(field().label("GCT percent").child(Input::new(&self.gct)))
+                .child(
+                    field()
+                        .label("GCT percent")
+                        .child(self.state.reveal(Input::new(&self.gct))),
+                )
                 .child(
                     field()
                         .label("Valid for (days)")
-                        .child(Input::new(&self.validity)),
+                        .child(self.state.reveal(Input::new(&self.validity))),
                 )
                 .child(
                     field()
                         .label("Notes")
                         .col_span(2)
-                        .child(Input::new(&self.notes)),
+                        .child(self.state.reveal(Input::new(&self.notes))),
                 ),
             close_handler(cx, |this| &mut this.quotation_form.state),
             save_handler(cx, RootView::submit_quotation_form),

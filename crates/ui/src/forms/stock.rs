@@ -95,29 +95,37 @@ impl StockForm {
                 field()
                     .label("Quantity")
                     .required(true)
-                    .child(Input::new(&self.quantity)),
+                    .child(self.state.reveal(Input::new(&self.quantity))),
             );
         let fields = if withdraw {
             fields.child(
                 field()
                     .label("Reason")
                     .description("For example: damaged, used on site, count correction.")
-                    .child(Input::new(&self.notes)),
+                    .child(self.state.reveal(Input::new(&self.notes))),
             )
         } else {
             fields
                 .child(
                     field()
                         .label("Unit cost USD")
-                        .child(Input::new(&self.unit_cost)),
+                        .child(self.state.reveal(Input::new(&self.unit_cost))),
                 )
-                .child(field().label("Supplier").child(Input::new(&self.supplier)))
+                .child(
+                    field()
+                        .label("Supplier")
+                        .child(self.state.reveal(Input::new(&self.supplier))),
+                )
                 .child(
                     field()
                         .label("Invoice ref")
-                        .child(Input::new(&self.invoice)),
+                        .child(self.state.reveal(Input::new(&self.invoice))),
                 )
-                .child(field().label("Notes").child(Input::new(&self.notes)))
+                .child(
+                    field()
+                        .label("Notes")
+                        .child(self.state.reveal(Input::new(&self.notes))),
+                )
         };
         form_overlay(
             FormFrame {

@@ -168,10 +168,10 @@ impl UserForm {
             (&self.state, save),
             v_form()
                 .child(
-                    field()
-                        .label("Username")
-                        .required(!editing)
-                        .child(Input::new(&self.username).disabled(editing)),
+                    field().label("Username").required(!editing).child(
+                        self.state
+                            .reveal(Input::new(&self.username).disabled(editing)),
+                    ),
                 )
                 .child(
                     field()
@@ -181,12 +181,12 @@ impl UserForm {
                             "Temporary password"
                         })
                         .required(!editing)
-                        .child(Input::new(&self.password).mask_toggle()),
+                        .child(self.state.reveal(Input::new(&self.password).mask_toggle())),
                 )
                 .child(
                     field().label("Access").child(v_flex().gap_2().children(
                         Grant::ALL.into_iter().map(|grant| {
-                            switch_row(
+                            let switch = switch_row(
                                 SharedString::from(format!("grant-{grant:?}")),
                                 grant.label(),
                                 grant.get(&self.permissions),
@@ -196,19 +196,35 @@ impl UserForm {
                                     Grant::set(grant, &mut this.user_form.permissions, *on);
                                     cx.notify();
                                 },
-                            ))
+                            ));
+                            self.state
+                                .reveal(switch)
+                                .id(SharedString::from(format!("reveal-{grant:?}")))
                         }),
                     )),
                 )
                 .when(editing, |form| {
-                    form.child(field().label("Account").child(div().child(
-                        switch_row("user-active".into(), "Can sign in", self.active).on_click(
-                            cx.listener(|this, on: &bool, _, cx| {
-                                this.user_form.active = *on;
-                                cx.notify();
-                            }),
-                        ),
-                    )))
+                    form.child(
+                        field()
+                            .label("Account")
+                            .child(
+                                div().child(
+                                    self.state.reveal(
+                                        switch_row(
+                                            "user-active".into(),
+                                            "Can sign in",
+                                            self.active,
+                                        )
+                                        .on_click(
+                                            cx.listener(|this, on: &bool, _, cx| {
+                                                this.user_form.active = *on;
+                                                cx.notify();
+                                            }),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                    )
                 }),
             close_handler(cx, |this| &mut this.user_form.state),
             save_handler(cx, RootView::submit_user_form),
