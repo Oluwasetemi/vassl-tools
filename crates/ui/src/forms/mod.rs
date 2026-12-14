@@ -224,6 +224,9 @@ pub(crate) struct FormFrame {
     pub width: f32,
 }
 
+/// Space around the scrolling form body for a field's focus ring.
+const RING_ROOM: f32 = 4.;
+
 /// A centred modal with a header, the form body, the error and Cancel/Save buttons.
 pub(crate) fn form_overlay(
     frame: FormFrame,
@@ -291,12 +294,15 @@ pub(crate) fn form_overlay(
                         ),
                 )
                 .child(
-                    v_flex().flex_1().overflow_hidden().child(
+                    // A focused field draws its ring outside its border, and the scroll area
+                    // clips at its edge: pad inside it, and pull it out by as much so the
+                    // fields stay in line with the title and buttons.
+                    v_flex().flex_1().m(px(-RING_ROOM)).overflow_hidden().child(
                         div().flex_1().overflow_hidden().child(
                             v_flex()
                                 .size_full()
                                 .overflow_y_scrollbar()
-                                .pr(px(4.))
+                                .p(px(RING_ROOM))
                                 .child(body),
                         ),
                     ),
