@@ -1,9 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-<defs><radialGradient id="iris" cx=".5" cy=".72" r=".75"><stop offset="0" stop-color="#2fc4ff"/><stop offset=".45" stop-color="#0a70e0"/><stop offset="1" stop-color="#062a7d"/></radialGradient></defs>
-<circle cx="512" cy="500" r="318" fill="#fbfdff"/>
-<circle cx="512" cy="500" r="257.6" fill="url(#iris)"/>
-<circle cx="512" cy="500" r="244.7" fill="none" stroke="#36a9ff" stroke-width="14.3" opacity=".7"/>
-<circle cx="512" cy="500" r="104.9" fill="#05070c"/>
-<ellipse cx="426.1" cy="366.4" rx="63.6" ry="35" fill="#fff" opacity=".85" transform="rotate(-28 426.1 366.4)"/>
-<circle cx="550.2" cy="461.8" r="23.9" fill="#fff" opacity=".9"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><defs><radialGradient id="iris" cx=".5" cy=".72" r=".75"><stop offset="0" stop-color="#2fc4ff"/><stop offset=".45" stop-color="#0a70e0"/><stop offset="1" stop-color="#062a7d"/></radialGradient></defs><circle cx="512" cy="500" r="318" fill="#fbfdff"/><circle cx="512" cy="500" r="257.6" fill="url(#iris)"/><circle cx="512" cy="500" r="244.7" fill="none" stroke="#36a9ff" stroke-width="14.3" opacity=".7"/><circle cx="512" cy="500" r="104.9" fill="#05070c"/><ellipse cx="426.1" cy="366.4" fill="#fff" opacity=".85" rx="63.6" ry="35" transform="rotate(-28 426.1 366.4)"/><circle cx="550.2" cy="461.8" r="23.9" fill="#fff" opacity=".9"/></svg>
