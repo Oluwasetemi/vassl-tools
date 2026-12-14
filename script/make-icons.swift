@@ -33,8 +33,12 @@ func png(_ pixels: Int, _ draw: (CGContext, CGFloat) -> Void) -> Data {
 }
 
 /// The finished icon on a rounded tile. `margin` and `radius` are in 1024ths of the canvas.
-func tile(_ pixels: Int, margin: CGFloat, radius: CGFloat, shadow: Bool) -> Data {
-    png(pixels) { context, size in
+/// `simple` picks the lens with fewer details, for where the icon is shown small.
+func tile(
+    _ pixels: Int, margin: CGFloat, radius: CGFloat, shadow: Bool, simple: Bool? = nil
+) -> Data {
+    let simple = simple ?? (pixels <= 32)
+    return png(pixels) { context, size in
         let unit = size / 1024
         let rect = CGRect(x: 0, y: 0, width: size, height: size)
             .insetBy(dx: margin * unit, dy: margin * unit)
@@ -53,7 +57,7 @@ func tile(_ pixels: Int, margin: CGFloat, radius: CGFloat, shadow: Bool) -> Data
         }
         context.addPath(shape)
         context.clip()
-        for image in [background, wedge, pixels <= 32 ? smallLens : lens] {
+        for image in [background, wedge, simple ? smallLens : lens] {
             image.draw(in: rect)
         }
     }
@@ -84,6 +88,11 @@ for (name, image) in [("wedge", wedge), ("lens", lens)] {
 
 write(tile(1024, margin: 100, radius: 185, shadow: true), assets.appendingPathComponent("app-icon.png"))
 
+// The sidebar shows the mark 30 points wide: 60 pixels is exact on a 2x display.
+write(
+    tile(60, margin: 0, radius: 230, shadow: false, simple: true),
+    URL(fileURLWithPath: "crates/ui/assets/logo-mark.png"))
+
 // Windows draws no shape or margin of its own. An .ico is a small directory followed by PNGs.
 let sizes = [16, 20, 24, 30, 32, 36, 40, 48, 60, 64, 72, 80, 96, 256]
 let images = sizes.map { tile($0, margin: $0 <= 32 ? 0 : 32, radius: 190, shadow: false) }
@@ -105,4 +114,4 @@ for (size, image) in zip(sizes, images) {
 }
 images.forEach { ico.append($0) }
 write(ico, assets.appendingPathComponent("icons/vassl-tools.ico"))
-print("wrote the iconset, .ico, icon layers and app-icon.png")
+print("wrote the iconset, .ico, icon layers, app-icon.png and the sidebar mark")

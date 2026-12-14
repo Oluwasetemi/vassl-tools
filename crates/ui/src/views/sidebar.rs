@@ -2,9 +2,11 @@
 //! headings with live counts, the latest quotations, and an account menu with update status at
 //! the foot. Collapsed, it becomes an icon rail with tooltips.
 
+use std::sync::{Arc, LazyLock};
+
 use gpui::{
-    div, linear_color_stop, linear_gradient, prelude::*, px, Action, Anchor, AnyElement, Context,
-    Div, FontWeight, Hsla, SharedString, Stateful, WeakEntity, Window,
+    div, img, prelude::*, px, Action, Anchor, AnyElement, Context, Div, FontWeight, Hsla, Image,
+    ImageFormat, SharedString, Stateful, WeakEntity, Window,
 };
 use gpui_component::{
     button::{Button, ButtonVariants as _},
@@ -111,7 +113,7 @@ fn header(
             .gap_2()
             .pt(px(TITLEBAR_HEIGHT))
             .pb(px(8.))
-            .child(logo(theme))
+            .child(logo())
             .child(toggle);
     }
 
@@ -131,7 +133,7 @@ fn header(
                 .pb(px(12.))
                 .gap(px(10.))
                 .items_center()
-                .child(logo(theme))
+                .child(logo())
                 .child(
                     v_flex()
                         .flex_1()
@@ -154,24 +156,15 @@ fn header(
         )
 }
 
-/// The brand mark: a monogram on an accent gradient.
-fn logo(theme: &Theme) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .size(px(30.))
-        .rounded(px(9.))
-        .bg(linear_gradient(
-            135.,
-            linear_color_stop(theme.accent, 0.),
-            linear_color_stop(theme.cyan.opacity(0.75), 1.),
+/// The brand mark: the app icon, drawn by `script/make-icons.sh`.
+fn logo() -> impl IntoElement {
+    static MARK: LazyLock<Arc<Image>> = LazyLock::new(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../../assets/logo-mark.png").to_vec(),
         ))
-        .text_size(px(15.))
-        .font_weight(FontWeight::BOLD)
-        .text_color(theme.black)
-        .child("V")
+    });
+    img(MARK.clone()).flex_shrink_0().size(px(30.))
 }
 
 // ---- search and new -----------------------------------------------------------------------
