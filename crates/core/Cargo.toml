@@ -9,6 +9,7 @@ repository.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 thiserror.workspace = true
 
 # Public functions say how they fail and flag results that must not be ignored.

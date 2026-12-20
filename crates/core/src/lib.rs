@@ -1,6 +1,7 @@
 pub mod audit;
 pub mod auth;
 pub mod import;
+pub mod license;
 pub mod price_entry;
 pub mod product;
 pub mod project;

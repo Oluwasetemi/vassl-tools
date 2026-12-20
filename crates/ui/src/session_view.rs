@@ -1,6 +1,8 @@
 //! Sign-in, first-run administrator setup and password change.
 
-use gpui::{div, prelude::*, px, Context, Entity, FontWeight, Subscription, Window};
+use gpui::{
+    div, prelude::*, px, Context, Div, Entity, FontWeight, SharedString, Subscription, Window,
+};
 use gpui_component::{
     button::{Button, ButtonVariants},
     form::{field, v_form},
@@ -281,6 +283,119 @@ pub(crate) fn auth_screen(
         "Password"
     };
 
+    let content = card(theme, title, subtitle)
+        .when_some(
+            import
+                .filter(|_| matches!(mode, AuthMode::SignIn | AuthMode::Setup))
+                .and_then(|import| import_banner(theme, import)),
+            |this, banner| this.child(banner),
+        )
+        .when(mode != AuthMode::Checking, |this| {
+            this.child(
+                v_form()
+                    .when(show_username, |this| {
+                        this.child(field().label("Username").child(Input::new(&form.username)))
+                    })
+                    .child(
+                        field()
+                            .label(password_label)
+                            .child(Input::new(&form.password).mask_toggle()),
+                    )
+                    .when(show_new, |this| {
+                        this.child(
+                            field()
+                                .label("New password")
+                                .description("At least 6 characters.")
+                                .child(Input::new(&form.new_password).mask_toggle()),
+                        )
+                    })
+                    .when(show_confirm, |this| {
+                        this.child(
+                            field()
+                                .label("Repeat password")
+                                .child(Input::new(&form.confirm).mask_toggle()),
+                        )
+                    }),
+            )
+        })
+        .when_some(form.error.as_deref(), |this, error| {
+            this.child(
+                div()
+                    .text_size(px(13.))
+                    .text_color(theme.bright_red)
+                    .child(error.to_owned()),
+            )
+        })
+        .child(
+            h_flex()
+                .justify_end()
+                .gap_2()
+                .when(mode == AuthMode::ChangePassword { forced: false }, |this| {
+                    this.child(
+                        Button::new("auth-cancel")
+                            .secondary()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_password_change(window, cx);
+                            })),
+                    )
+                })
+                .when(mode == AuthMode::ChangePassword { forced: true }, |this| {
+                    this.child(
+                        Button::new("auth-sign-out")
+                            .ghost()
+                            .label("Sign out")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.sign_out(window, cx);
+                            })),
+                    )
+                })
+                .child(
+                    Button::new("auth-submit")
+                        .primary()
+                        .label(action)
+                        .loading(form.busy || mode == AuthMode::Checking)
+                        .disabled(form.busy || mode == AuthMode::Checking)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.submit_auth(window, cx);
+                        })),
+                ),
+        );
+    centered(theme, content)
+}
+
+/// The panel the screens before the workspace are built on: a title, a line saying what to do,
+/// then whatever the screen adds.
+pub(crate) fn card(theme: &Theme, title: &'static str, subtitle: impl Into<SharedString>) -> Div {
+    v_flex()
+        .w(px(420.))
+        .gap_4()
+        .p(px(24.))
+        .rounded(px(18.))
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.surface_raised)
+        .child(
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(22.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.bright_white)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(theme.muted_strong)
+                        .child(subtitle.into()),
+                ),
+        )
+}
+
+/// `content` in the middle of the window.
+pub(crate) fn centered(theme: &Theme, content: Div) -> Div {
     div()
         .absolute()
         .inset_0()
@@ -288,112 +403,7 @@ pub(crate) fn auth_screen(
         .items_center()
         .justify_center()
         .bg(theme.window_fill())
-        .child(
-            v_flex()
-                .w(px(420.))
-                .gap_4()
-                .p(px(24.))
-                .rounded(px(18.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.surface_raised)
-                .child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(22.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.bright_white)
-                                .child(title),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .text_color(theme.muted_strong)
-                                .child(subtitle),
-                        ),
-                )
-                .when_some(
-                    import
-                        .filter(|_| matches!(mode, AuthMode::SignIn | AuthMode::Setup))
-                        .and_then(|import| import_banner(theme, import)),
-                    |this, banner| this.child(banner),
-                )
-                .when(mode != AuthMode::Checking, |this| {
-                    this.child(
-                        v_form()
-                            .when(show_username, |this| {
-                                this.child(
-                                    field().label("Username").child(Input::new(&form.username)),
-                                )
-                            })
-                            .child(
-                                field()
-                                    .label(password_label)
-                                    .child(Input::new(&form.password).mask_toggle()),
-                            )
-                            .when(show_new, |this| {
-                                this.child(
-                                    field()
-                                        .label("New password")
-                                        .description("At least 6 characters.")
-                                        .child(Input::new(&form.new_password).mask_toggle()),
-                                )
-                            })
-                            .when(show_confirm, |this| {
-                                this.child(
-                                    field()
-                                        .label("Repeat password")
-                                        .child(Input::new(&form.confirm).mask_toggle()),
-                                )
-                            }),
-                    )
-                })
-                .when_some(form.error.as_deref(), |this, error| {
-                    this.child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(theme.bright_red)
-                            .child(error.to_owned()),
-                    )
-                })
-                .child(
-                    h_flex()
-                        .justify_end()
-                        .gap_2()
-                        .when(mode == AuthMode::ChangePassword { forced: false }, |this| {
-                            this.child(
-                                Button::new("auth-cancel")
-                                    .secondary()
-                                    .label("Cancel")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.close_password_change(window, cx);
-                                    })),
-                            )
-                        })
-                        .when(mode == AuthMode::ChangePassword { forced: true }, |this| {
-                            this.child(
-                                Button::new("auth-sign-out")
-                                    .ghost()
-                                    .label("Sign out")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.sign_out(window, cx);
-                                    })),
-                            )
-                        })
-                        .child(
-                            Button::new("auth-submit")
-                                .primary()
-                                .label(action)
-                                .loading(form.busy || mode == AuthMode::Checking)
-                                .disabled(form.busy || mode == AuthMode::Checking)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.submit_auth(window, cx);
-                                })),
-                        ),
-                ),
-        )
+        .child(content)
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ pub(crate) enum SettingsPage {
     PriceBook,
     Quotations,
     Shortcuts,
+    License,
     About,
     Users,
     Data,
@@ -39,7 +40,11 @@ pub(crate) const NAV: [NavGroup; 4] = [
     },
     NavGroup {
         heading: Some("App"),
-        pages: &[SettingsPage::Shortcuts, SettingsPage::About],
+        pages: &[
+            SettingsPage::Shortcuts,
+            SettingsPage::License,
+            SettingsPage::About,
+        ],
     },
     NavGroup {
         heading: Some("Admin"),
@@ -64,6 +69,9 @@ pub(crate) enum Control {
     NotesTemplate,
     /// The shortcut at this index of [`crate::actions::SHORTCUTS`].
     Shortcut(usize),
+    LicenseEdition,
+    LicenseExpiry,
+    LicenseKey,
     Version,
     Updates,
     DataFile,
@@ -105,6 +113,7 @@ impl SettingsPage {
             Self::PriceBook => "Price book",
             Self::Quotations => "Quotations",
             Self::Shortcuts => "Keyboard shortcuts",
+            Self::License => "License",
             Self::About => "About",
             Self::Users => "Users",
             Self::Data => "Data",
@@ -227,6 +236,26 @@ impl SettingsPage {
                         row(shortcut.label, shortcut.description, Control::Shortcut(index))
                     })
                     .collect(),
+            }],
+            Self::License => vec![Section {
+                heading: "This computer",
+                rows: vec![
+                    row(
+                        "Edition",
+                        "What the license key on this computer covers.",
+                        Control::LicenseEdition,
+                    ),
+                    row(
+                        "Expires",
+                        "The last day the key works.",
+                        Control::LicenseExpiry,
+                    ),
+                    row(
+                        "License key",
+                        "Only the last five characters are shown.",
+                        Control::LicenseKey,
+                    ),
+                ],
             }],
             Self::About => vec![Section {
                 heading: "VASSL Tools",
@@ -424,6 +453,7 @@ mod tests {
             SettingsPage::PriceBook,
             SettingsPage::Quotations,
             SettingsPage::Shortcuts,
+            SettingsPage::License,
             SettingsPage::About,
             SettingsPage::Users,
             SettingsPage::Data,

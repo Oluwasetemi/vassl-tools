@@ -8,6 +8,7 @@ mod data_tools;
 #[cfg(test)]
 mod dialog_tests;
 mod forms;
+mod license_view;
 mod nav;
 mod search;
 mod session_view;
@@ -46,6 +47,7 @@ use forms::{
     text_input, LineItemForm, PriceForm, ProductForm, ProjectForm, QuotationForm, SaveState,
     SettingsForm, StockForm, SupplierForm, UserForm,
 };
+use license_view::Licensing;
 use search::GlobalSearch;
 use session_view::{auth_screen, validate, AuthForm, AuthMode, AuthRequest};
 use views::ViewCtx;
@@ -86,6 +88,7 @@ pub struct RootView {
     /// A spreadsheet import is being read or applied.
     importing: bool,
     updates: updates::Updates,
+    licensing: Licensing,
     search: GlobalSearch,
     /// Holds focus in the workspace so window-level actions reach this view.
     focus_handle: FocusHandle,
@@ -190,6 +193,7 @@ impl RootView {
             restore: data_tools::RestoreConfirm::default(),
             importing: false,
             updates: updates::Updates::new(),
+            licensing: Licensing::new(window, cx),
             search: GlobalSearch::new(window, cx),
             focus_handle: cx.focus_handle(),
             overlay_trap: cx.focus_handle(),
@@ -414,6 +418,11 @@ impl RootView {
         if let Some(user) = &self.session {
             self.state.restrict_to(user);
         }
+        self.check_license(window, cx);
+    }
+
+    /// Shows the workspace once the user is signed in and licensed.
+    fn open_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
         self.load_workspace(window, cx);
     }
@@ -437,6 +446,7 @@ impl RootView {
                 this.supplier_sort_ascending = true;
                 forms::clear(&[&this.supplier_filter, &this.audit_filter], window, cx);
                 this.close_all_forms();
+                this.licensing.reset(window, cx);
                 this.auth.show(AuthMode::SignIn, window, cx);
             },
         );
@@ -694,6 +704,12 @@ impl Render for RootView {
                 .into_any_element();
         }
 
+        if self.licensing.build_expired() {
+            return shell
+                .child(self.expired_screen(theme, window, cx))
+                .into_any_element();
+        }
+
         let session = self.session.clone().filter(|_| self.auth_gate().is_none());
         let Some(user) = session else {
             return shell
@@ -710,6 +726,12 @@ impl Render for RootView {
                 .into_any_element();
         };
 
+        if self.licensing.blocks_workspace() {
+            return shell
+                .child(self.license_screen(theme, window, cx))
+                .into_any_element();
+        }
+
         let section = self.state.selected_section;
         let supplier_filter = self.supplier_filter.read(cx).value().to_string();
         let audit_filter = self.audit_filter.read(cx).value().to_string();
@@ -725,6 +747,7 @@ impl Render for RootView {
             supplier_sort_ascending: self.supplier_sort_ascending,
             importing: self.importing,
             updates: &self.updates.status,
+            licensing: &self.licensing,
             audit_filter: &audit_filter,
             audit_filter_input: &self.audit_filter,
             settings_form: &self.settings_form,
