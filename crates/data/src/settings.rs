@@ -16,6 +16,8 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
     session::require(conn, &[])?;
     let defaults = AppSettings::default();
     Ok(AppSettings {
+        inventory_low_stock_threshold: get_setting(conn, "inventory.low_stock_threshold")?
+            .unwrap_or(defaults.inventory_low_stock_threshold),
         pricebook_currency: get_setting(conn, "pricebook.currency")?
             .unwrap_or(defaults.pricebook_currency),
         pricebook_usd_to_jmd_rate: get_setting(conn, "pricebook.usd_to_jmd_rate")?
@@ -76,6 +78,11 @@ pub fn save_settings_group(
 }
 
 fn save_all(conn: &Connection, settings: &AppSettings) -> Result<()> {
+    set_setting(
+        conn,
+        "inventory.low_stock_threshold",
+        &settings.inventory_low_stock_threshold,
+    )?;
     set_setting(conn, "pricebook.currency", &settings.pricebook_currency)?;
     set_setting(
         conn,

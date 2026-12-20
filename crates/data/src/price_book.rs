@@ -3,7 +3,7 @@ use rusqlite::{params, Connection};
 use vassl_tools_core::Validate as _;
 use vassl_tools_core::{duty_cost, selling_price, NewPriceEntry, Permission, PriceEntry};
 
-use crate::{audit::log_audit, session, write};
+use crate::{audit::log_audit, load_app_settings, session, stock_entries, write};
 
 /// A lookup list: any signed-in user may read it (see the crate's read policy).
 ///
@@ -96,6 +96,28 @@ pub fn create_price_entry(conn: &Connection, entry: NewPriceEntry) -> Result<Pri
             Option::<&PriceEntry>::None,
             Some(&created),
         )?;
+        Ok(created)
+    })
+}
+
+/// Records a price typed in by a user and puts the quantity bought into stock, together or not at
+/// all. Spreadsheet imports use [`create_price_entry`], which leaves stock alone.
+///
+/// # Errors
+///
+/// Fails as [`create_price_entry`] does.
+pub fn record_purchase_price(conn: &Connection, entry: NewPriceEntry) -> Result<PriceEntry> {
+    write(conn, |conn| {
+        let created = create_price_entry(conn, entry)?;
+        // Stock costs are kept in US dollars; a cost in a currency with no rate is left at 0.
+        let unit_cost_usd = if created.currency.eq_ignore_ascii_case("USD") {
+            created.cost_price_usd
+        } else if created.currency.eq_ignore_ascii_case("JMD") {
+            created.cost_price_usd / load_app_settings(conn)?.exchange_rate_jmd()
+        } else {
+            0.0
+        };
+        stock_entries::record_purchase(conn, created.product_id, created.quantity, unit_cost_usd)?;
         Ok(created)
     })
 }
@@ -196,6 +218,45 @@ fn price_entry_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PriceEntry>
 mod tests {
     use super::*;
     use crate::test_support::{product, signed_in_conn};
+
+    fn entry_for(product_id: i64, quantity: f64, currency: &str) -> NewPriceEntry {
+        NewPriceEntry {
+            product_id,
+            quantity,
+            cost_price_usd: 315.0,
+            markup_percent: 25.0,
+            effective_date: "2026-12-01".into(),
+            notes: None,
+            currency: currency.into(),
+        }
+    }
+
+    #[test]
+    fn a_purchase_price_adds_its_quantity_to_stock() {
+        let conn = signed_in_conn();
+        let prod = product(&conn, "CAM-1");
+        record_purchase_price(&conn, entry_for(prod.id, 4.0, "USD")).unwrap();
+        record_purchase_price(&conn, entry_for(prod.id, 2.0, "JMD")).unwrap();
+        assert_eq!(crate::stock_on_hand(&conn).unwrap()[&prod.id], 6.0);
+        let costs: Vec<f64> = crate::list_stock_entries_for_product(&conn, prod.id)
+            .unwrap()
+            .into_iter()
+            .map(|movement| movement.unit_cost_usd)
+            .collect();
+        // The J$ cost is converted at the default rate of 157.5.
+        assert!(costs.contains(&315.0) && costs.contains(&2.0), "{costs:?}");
+    }
+
+    #[test]
+    fn a_refused_price_adds_no_stock_and_an_imported_one_never_does() {
+        let conn = signed_in_conn();
+        let prod = product(&conn, "CAM-1");
+        assert!(record_purchase_price(&conn, entry_for(prod.id, 0.0, "USD")).is_err());
+        create_price_entry(&conn, entry_for(prod.id, 3.0, "USD")).unwrap();
+        assert!(crate::list_stock_entries_for_product(&conn, prod.id)
+            .unwrap()
+            .is_empty());
+    }
 
     #[test]
     fn reading_a_price_entry_requires_signing_in() {

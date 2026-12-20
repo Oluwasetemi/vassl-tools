@@ -27,6 +27,7 @@ use crate::{
 fn page_icon(page: SettingsPage) -> IconName {
     match page {
         SettingsPage::General => IconName::Settings2,
+        SettingsPage::Inventory => IconName::Inbox,
         SettingsPage::PriceBook => IconName::BookOpen,
         SettingsPage::Quotations => IconName::FileText,
         SettingsPage::Shortcuts => IconName::SquareTerminal,
@@ -420,6 +421,7 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
             .label("Sign out")
             .on_click(cx.listener(|this, _, window, cx| this.sign_out(window, cx)))
             .into_any_element(),
+        Control::LowStock => field(&form.low_stock, 120., read_only),
         Control::Currency => field(&form.currency, 120., read_only),
         Control::ExchangeRate => field(&form.rate, 120., read_only),
         Control::Markup => field(&form.margin, 120., read_only),

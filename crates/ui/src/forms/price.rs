@@ -7,7 +7,7 @@ use gpui_component::{
 use vassl_tools_core::Validate as _;
 use vassl_tools_core::{NewPriceEntry, PriceEntry};
 use vassl_tools_data::{
-    create_price_entry, delete_price_entry, list_price_entries, update_price_entry,
+    delete_price_entry, list_price_entries, record_purchase_price, update_price_entry,
 };
 
 use super::{
@@ -43,7 +43,7 @@ impl PriceForm {
         Self {
             state: FormState::default(),
             product: picker(Vec::new(), window, cx),
-            quantity: input_with("1", window, cx),
+            quantity: text_input("e.g. 10", window, cx),
             cost: text_input("e.g. 120.00", window, cx),
             markup: input_with("30", window, cx),
             effective_date: input_with(today(), window, cx),
@@ -67,7 +67,8 @@ impl PriceForm {
             window,
             cx,
         );
-        let quantity = entry.map_or_else(|| "1".into(), |e| e.quantity.to_string());
+        // Left empty on a new price: what is typed here goes into stock.
+        let quantity = entry.map_or_else(String::new, |e| e.quantity.to_string());
         let cost = entry.map_or_else(String::new, |e| e.cost_price_usd.to_string());
         let markup = entry.map_or(defaults.markup, |e| e.markup_percent.to_string());
         let date = entry.map_or_else(today, |e| e.effective_date.clone());
@@ -125,11 +126,17 @@ impl PriceForm {
                 .child(
                     field()
                         .label("Quantity")
+                        .required(true)
+                        .description(if editing {
+                            "Changing it leaves stock as it is."
+                        } else {
+                            "Added to stock on hand."
+                        })
                         .child(self.state.reveal(Input::new(&self.quantity))),
                 )
                 .child(
                     field()
-                        .label("Cost price USD")
+                        .label("Cost price")
                         .required(true)
                         .child(self.state.reveal(Input::new(&self.cost))),
                 )
@@ -222,7 +229,7 @@ impl RootView {
             move |conn| {
                 match editing {
                     Some(id) => update_price_entry(conn, id, entry)?,
-                    None => create_price_entry(conn, entry)?,
+                    None => record_purchase_price(conn, entry)?,
                 };
                 list_price_entries(conn)
             },
@@ -232,6 +239,8 @@ impl RootView {
                     Ok(entries) => {
                         this.apply_price_entries(Ok(entries));
                         this.price_form.state.close();
+                        // A new price also put stock in.
+                        this.reload_inventory(window, cx);
                         this.refresh_latest_audit(window, cx);
                     }
                     Err(err) => this.price_form.state.error = Some(format!("{err:#}")),

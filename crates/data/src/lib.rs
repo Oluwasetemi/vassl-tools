@@ -52,7 +52,7 @@ pub use legacy::{find_legacy_database, ImportReport, LegacyImport};
 pub use migrations::migrate;
 pub use price_book::{
     create_price_entry, delete_price_entry, get_price_entry, list_price_entries,
-    list_price_entries_for_product, update_price_entry,
+    list_price_entries_for_product, record_purchase_price, update_price_entry,
 };
 pub use products::{create_product, delete_product, get_product, list_products, update_product};
 pub use projects::{create_project, delete_project, get_project, list_projects, update_project};

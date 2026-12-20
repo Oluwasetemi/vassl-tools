@@ -226,7 +226,7 @@ impl ProductForm {
                 .child(
                     field()
                         .label("Minimum stock")
-                        .description("Restock alerts start at this level.")
+                        .description("Restock alerts start here. 0 uses the workspace default.")
                         .child(self.state.reveal(Input::new(&self.min_stock))),
                 )
                 .child(

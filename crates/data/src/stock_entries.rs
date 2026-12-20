@@ -76,6 +76,30 @@ pub(crate) fn record_project_movement(
     )
 }
 
+/// Puts the units bought with a new price into stock. The price book grant covers it, since
+/// recording the purchase is part of recording its price.
+pub(crate) fn record_purchase(
+    conn: &Connection,
+    product_id: i64,
+    quantity: f64,
+    unit_cost_usd: f64,
+) -> Result<StockEntry> {
+    insert(
+        conn,
+        &NewStockEntry {
+            product_id,
+            quantity,
+            unit_cost_usd,
+            supplier: None,
+            acquired_at: chrono::Utc::now().to_rfc3339(),
+            acquisition_type: AcquisitionType::Restock,
+            project_id: None,
+            invoice_ref: None,
+            notes: Some("Recorded with a new price.".into()),
+        },
+    )
+}
+
 fn insert(conn: &Connection, entry: &NewStockEntry) -> Result<StockEntry> {
     conn.execute(
         "INSERT INTO stock_entries \

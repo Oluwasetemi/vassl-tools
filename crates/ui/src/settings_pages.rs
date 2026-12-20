@@ -8,6 +8,7 @@ use vassl_tools_core::{AuthUser, Permission};
 pub(crate) enum SettingsPage {
     #[default]
     General,
+    Inventory,
     PriceBook,
     Quotations,
     Shortcuts,
@@ -30,7 +31,11 @@ pub(crate) const NAV: [NavGroup; 4] = [
     },
     NavGroup {
         heading: Some("Defaults"),
-        pages: &[SettingsPage::PriceBook, SettingsPage::Quotations],
+        pages: &[
+            SettingsPage::Inventory,
+            SettingsPage::PriceBook,
+            SettingsPage::Quotations,
+        ],
     },
     NavGroup {
         heading: Some("App"),
@@ -49,6 +54,7 @@ pub(crate) enum Control {
     Role,
     ChangePassword,
     SignOut,
+    LowStock,
     Currency,
     ExchangeRate,
     Markup,
@@ -95,6 +101,7 @@ impl SettingsPage {
     pub fn label(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Inventory => "Inventory",
             Self::PriceBook => "Price book",
             Self::Quotations => "Quotations",
             Self::Shortcuts => "Keyboard shortcuts",
@@ -112,6 +119,7 @@ impl SettingsPage {
     /// The saved defaults this page edits; Save checks and writes only these.
     pub fn group(self) -> Option<vassl_tools_core::SettingsGroup> {
         match self {
+            Self::Inventory => Some(vassl_tools_core::SettingsGroup::Inventory),
             Self::PriceBook => Some(vassl_tools_core::SettingsGroup::PriceBook),
             Self::Quotations => Some(vassl_tools_core::SettingsGroup::Quotations),
             _ => None,
@@ -152,6 +160,14 @@ impl SettingsPage {
                     ],
                 },
             ],
+            Self::Inventory => vec![Section {
+                heading: "Stock",
+                rows: vec![row(
+                    "Low stock level",
+                    "The minimum for products that set none of their own. 0 means no minimum.",
+                    Control::LowStock,
+                )],
+            }],
             Self::PriceBook => vec![Section {
                 heading: "Pricing",
                 rows: vec![
@@ -276,7 +292,7 @@ impl SettingsPage {
                     heading: "Import",
                     rows: vec![row(
                         "Import spreadsheet",
-                        "Add or update products and prices from an Excel or ODS spreadsheet (.xlsx, .xls, .ods).",
+                        "Add or update products and prices from an Excel or ODS spreadsheet (.xlsx, .xls, .ods). Prices with no Currency column are read as JMD.",
                         Control::Import,
                     )],
                 },
@@ -404,6 +420,7 @@ mod tests {
         let listed: Vec<_> = NAV.iter().flat_map(|group| group.pages.iter()).collect();
         for page in [
             SettingsPage::General,
+            SettingsPage::Inventory,
             SettingsPage::PriceBook,
             SettingsPage::Quotations,
             SettingsPage::Shortcuts,

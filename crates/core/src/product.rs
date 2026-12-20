@@ -167,9 +167,19 @@ pub fn derive_sku(name: &str, description: &str, model: &str, part: &str) -> Str
 }
 
 impl Product {
+    /// The product's own minimum, or `default_minimum` when it sets none.
     #[must_use]
-    pub fn stock_level(&self, on_hand: f64) -> StockLevel {
-        StockLevel::from_levels(on_hand, self.min_stock_level)
+    pub fn minimum_stock(&self, default_minimum: f64) -> f64 {
+        if self.min_stock_level > 0.0 {
+            self.min_stock_level
+        } else {
+            default_minimum
+        }
+    }
+
+    #[must_use]
+    pub fn stock_level(&self, on_hand: f64, default_minimum: f64) -> StockLevel {
+        StockLevel::from_levels(on_hand, self.minimum_stock(default_minimum))
     }
 }
 
@@ -184,6 +194,31 @@ mod tests {
         assert_eq!(derive_sku("ip dome camera kit", "", "", ""), "IP-DOME-CAME");
         assert_eq!(derive_sku("x", "outdoor bullet", "", ""), "OUTD-BULL");
         assert_eq!(derive_sku("  ", "", "", ""), "PRODUCT");
+    }
+
+    #[test]
+    fn the_workspace_minimum_covers_products_without_their_own() {
+        let mut product = Product {
+            id: 1,
+            sku: "CAM-1".into(),
+            name: "Camera".into(),
+            category: None,
+            unit: "pcs".into(),
+            min_stock_level: 0.0,
+            description: None,
+            notes: None,
+            preferred_supplier_id: None,
+            created_at: String::new(),
+            model_number: None,
+            part_number: None,
+            duty_percent: 0.0,
+            end_of_life: false,
+            replacement: None,
+        };
+        assert_eq!(product.stock_level(3.0, 0.0), StockLevel::Untracked);
+        assert_eq!(product.stock_level(3.0, 5.0), StockLevel::Critical);
+        product.min_stock_level = 2.0;
+        assert_eq!(product.stock_level(3.0, 5.0), StockLevel::Healthy);
     }
 
     #[test]

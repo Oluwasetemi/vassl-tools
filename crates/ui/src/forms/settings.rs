@@ -15,6 +15,7 @@ pub(crate) struct SettingsForm {
     pub page: SettingsPage,
     pub search: Entity<InputState>,
     saved: AppSettings,
+    pub low_stock: Entity<InputState>,
     pub currency: Entity<InputState>,
     pub rate: Entity<InputState>,
     pub margin: Entity<InputState>,
@@ -39,6 +40,7 @@ impl SettingsForm {
             state: FormState::default(),
             page: SettingsPage::default(),
             search: text_input("Search settings", window, cx),
+            low_stock: input_with(defaults.inventory_low_stock_threshold.clone(), window, cx),
             currency: input_with(defaults.pricebook_currency.clone(), window, cx),
             rate: input_with(defaults.pricebook_usd_to_jmd_rate.clone(), window, cx),
             margin: input_with(defaults.pricebook_default_margin.clone(), window, cx),
@@ -57,6 +59,7 @@ impl SettingsForm {
     }
 
     fn fill(&self, settings: &AppSettings, window: &mut Window, cx: &mut App) {
+        self.fill_group(SettingsGroup::Inventory, settings, window, cx);
         self.fill_group(SettingsGroup::PriceBook, settings, window, cx);
         self.fill_group(SettingsGroup::Quotations, settings, window, cx);
     }
@@ -69,6 +72,12 @@ impl SettingsForm {
         cx: &mut App,
     ) {
         match group {
+            SettingsGroup::Inventory => set(
+                &self.low_stock,
+                settings.inventory_low_stock_threshold.clone(),
+                window,
+                cx,
+            ),
             SettingsGroup::PriceBook => {
                 set(
                     &self.currency,
@@ -176,6 +185,7 @@ impl SettingsForm {
     /// The inputs as typed, trimmed.
     fn current(&self, cx: &App) -> AppSettings {
         AppSettings {
+            inventory_low_stock_threshold: value(&self.low_stock, cx),
             pricebook_currency: value(&self.currency, cx),
             pricebook_usd_to_jmd_rate: value(&self.rate, cx),
             pricebook_default_margin: value(&self.margin, cx),
@@ -242,6 +252,7 @@ impl RootView {
                 this.finish_save();
                 match result {
                     Ok(settings) => {
+                        this.data.low_stock_threshold = settings.low_stock_threshold();
                         this.settings_form.apply_page(page, settings, window, cx);
                         this.refresh_latest_audit(window, cx);
                         window.push_notification(Notification::success("Settings saved."), cx);
