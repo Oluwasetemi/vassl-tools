@@ -8,9 +8,11 @@ use vassl_tools_core::{AuthUser, Permission};
 pub(crate) enum SettingsPage {
     #[default]
     General,
+    Inventory,
     PriceBook,
     Quotations,
     Shortcuts,
+    License,
     About,
     Users,
     Data,
@@ -30,11 +32,19 @@ pub(crate) const NAV: [NavGroup; 4] = [
     },
     NavGroup {
         heading: Some("Defaults"),
-        pages: &[SettingsPage::PriceBook, SettingsPage::Quotations],
+        pages: &[
+            SettingsPage::Inventory,
+            SettingsPage::PriceBook,
+            SettingsPage::Quotations,
+        ],
     },
     NavGroup {
         heading: Some("App"),
-        pages: &[SettingsPage::Shortcuts, SettingsPage::About],
+        pages: &[
+            SettingsPage::Shortcuts,
+            SettingsPage::License,
+            SettingsPage::About,
+        ],
     },
     NavGroup {
         heading: Some("Admin"),
@@ -49,6 +59,7 @@ pub(crate) enum Control {
     Role,
     ChangePassword,
     SignOut,
+    LowStock,
     Currency,
     ExchangeRate,
     Markup,
@@ -58,6 +69,9 @@ pub(crate) enum Control {
     NotesTemplate,
     /// The shortcut at this index of [`crate::actions::SHORTCUTS`].
     Shortcut(usize),
+    LicenseEdition,
+    LicenseExpiry,
+    LicenseKey,
     Version,
     Updates,
     DataFile,
@@ -95,9 +109,11 @@ impl SettingsPage {
     pub fn label(self) -> &'static str {
         match self {
             Self::General => "General",
+            Self::Inventory => "Inventory",
             Self::PriceBook => "Price book",
             Self::Quotations => "Quotations",
             Self::Shortcuts => "Keyboard shortcuts",
+            Self::License => "License",
             Self::About => "About",
             Self::Users => "Users",
             Self::Data => "Data",
@@ -112,6 +128,7 @@ impl SettingsPage {
     /// The saved defaults this page edits; Save checks and writes only these.
     pub fn group(self) -> Option<vassl_tools_core::SettingsGroup> {
         match self {
+            Self::Inventory => Some(vassl_tools_core::SettingsGroup::Inventory),
             Self::PriceBook => Some(vassl_tools_core::SettingsGroup::PriceBook),
             Self::Quotations => Some(vassl_tools_core::SettingsGroup::Quotations),
             _ => None,
@@ -152,6 +169,14 @@ impl SettingsPage {
                     ],
                 },
             ],
+            Self::Inventory => vec![Section {
+                heading: "Stock",
+                rows: vec![row(
+                    "Low stock level",
+                    "The minimum for products that set none of their own. 0 means no minimum.",
+                    Control::LowStock,
+                )],
+            }],
             Self::PriceBook => vec![Section {
                 heading: "Pricing",
                 rows: vec![
@@ -211,6 +236,26 @@ impl SettingsPage {
                         row(shortcut.label, shortcut.description, Control::Shortcut(index))
                     })
                     .collect(),
+            }],
+            Self::License => vec![Section {
+                heading: "This computer",
+                rows: vec![
+                    row(
+                        "Edition",
+                        "What the license key on this computer covers.",
+                        Control::LicenseEdition,
+                    ),
+                    row(
+                        "Expires",
+                        "The last day the key works.",
+                        Control::LicenseExpiry,
+                    ),
+                    row(
+                        "License key",
+                        "Only the last five characters are shown.",
+                        Control::LicenseKey,
+                    ),
+                ],
             }],
             Self::About => vec![Section {
                 heading: "VASSL Tools",
@@ -276,7 +321,7 @@ impl SettingsPage {
                     heading: "Import",
                     rows: vec![row(
                         "Import spreadsheet",
-                        "Add or update products and prices from an Excel or ODS spreadsheet (.xlsx, .xls, .ods).",
+                        "Add or update products and prices from an Excel or ODS spreadsheet (.xlsx, .xls, .ods). Prices with no Currency column are read as JMD.",
                         Control::Import,
                     )],
                 },
@@ -404,9 +449,11 @@ mod tests {
         let listed: Vec<_> = NAV.iter().flat_map(|group| group.pages.iter()).collect();
         for page in [
             SettingsPage::General,
+            SettingsPage::Inventory,
             SettingsPage::PriceBook,
             SettingsPage::Quotations,
             SettingsPage::Shortcuts,
+            SettingsPage::License,
             SettingsPage::About,
             SettingsPage::Users,
             SettingsPage::Data,

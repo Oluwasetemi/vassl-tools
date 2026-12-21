@@ -105,7 +105,7 @@ fn restock_card(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement {
                                 .child(format!(
                                     "{} on hand · minimum {}",
                                     quantity_text(v.data.on_hand(id)),
-                                    quantity_text(product.min_stock_level)
+                                    quantity_text(v.data.minimum_stock(product))
                                 )),
                         ),
                 )

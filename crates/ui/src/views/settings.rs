@@ -12,12 +12,13 @@ use gpui_component::{
     v_flex, Disableable as _, Icon, IconName, Sizable as _,
 };
 
-use vassl_tools_core::AccountStatus;
+use vassl_tools_core::{license::mask_key, AccountStatus};
 
 use super::ViewCtx;
 use crate::{
     actions::SHORTCUTS,
     forms::{error_tag, grants_summary, user_role},
+    license_view::LicenseStatus,
     settings_pages::{shown_page, visible_nav, Control, SettingsPage},
     theme::Theme,
     updates::{UpdateAction, UpdateStatus},
@@ -27,9 +28,11 @@ use crate::{
 fn page_icon(page: SettingsPage) -> IconName {
     match page {
         SettingsPage::General => IconName::Settings2,
+        SettingsPage::Inventory => IconName::Inbox,
         SettingsPage::PriceBook => IconName::BookOpen,
         SettingsPage::Quotations => IconName::FileText,
         SettingsPage::Shortcuts => IconName::SquareTerminal,
+        SettingsPage::License => IconName::CircleCheck,
         SettingsPage::About => IconName::Info,
         SettingsPage::Users => IconName::User,
         SettingsPage::Data => IconName::HardDrive,
@@ -420,6 +423,7 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
             .label("Sign out")
             .on_click(cx.listener(|this, _, window, cx| this.sign_out(window, cx)))
             .into_any_element(),
+        Control::LowStock => field(&form.low_stock, 120., read_only),
         Control::Currency => field(&form.currency, 120., read_only),
         Control::ExchangeRate => field(&form.rate, 120., read_only),
         Control::Markup => field(&form.margin, 120., read_only),
@@ -444,7 +448,36 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
             .into_any_element(),
         // Expanded into account rows before drawing; see `expand_rows`.
         Control::Users => div().into_any_element(),
-        Control::Version => value_text(theme, env!("CARGO_PKG_VERSION")),
+        Control::LicenseEdition => value_text(
+            theme,
+            match &v.licensing.status {
+                LicenseStatus::Active { license, .. } => license.edition.label(),
+                _ => "No key needed",
+            },
+        ),
+        Control::LicenseExpiry => value_text(
+            theme,
+            match &v.licensing.status {
+                LicenseStatus::Active { license, .. } => license
+                    .expires
+                    .map_or_else(|| "Never".to_owned(), |date| date.to_string()),
+                _ => "Never".to_owned(),
+            },
+        ),
+        Control::LicenseKey => value_text(
+            theme,
+            match &v.licensing.status {
+                LicenseStatus::Active { key, .. } => mask_key(key),
+                _ => "None".to_owned(),
+            },
+        ),
+        Control::Version => value_text(
+            theme,
+            v.licensing.build_expires.map_or_else(
+                || env!("CARGO_PKG_VERSION").to_owned(),
+                |last| format!("{}, works until {last}", env!("CARGO_PKG_VERSION")),
+            ),
+        ),
         Control::Updates => update_control(v, cx),
         Control::DataFile => value_text(
             theme,

@@ -33,7 +33,7 @@ mod columns {
 /// Used when creating new products that leave these blank.
 pub const DEFAULT_MARKUP: f64 = 30.0;
 pub const DEFAULT_UNIT: &str = "pcs";
-pub const DEFAULT_CURRENCY: &str = "USD";
+pub const DEFAULT_CURRENCY: &str = "JMD";
 
 /// A spreadsheet cell, reduced to what the importer cares about.
 #[derive(Debug, Clone, PartialEq)]
@@ -330,6 +330,15 @@ mod tests {
         assert_eq!(camera.markup_percent, DEFAULT_MARKUP);
         assert_eq!(camera.unit, None);
         assert!(camera.errors.is_empty());
+    }
+
+    #[test]
+    fn prices_without_a_currency_column_are_jamaican_dollars() {
+        let grid = vec![
+            vec![text("Description"), text("Cost Price")],
+            vec![text("Dome camera"), text("18000")],
+        ];
+        assert_eq!(read_sheet("Cameras", &grid)[0].currency, "JMD");
     }
 
     #[test]

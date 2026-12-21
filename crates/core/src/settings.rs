@@ -1,5 +1,5 @@
-//! Workspace defaults shared by everyone: the price book's currency, rate and markup, and what
-//! new quotations start with. Stored as text, as typed, and checked here before saving.
+//! Workspace defaults shared by everyone: the low-stock level, the price book's currency, rate and
+//! markup, and what new quotations start with. Stored as text, as typed, and checked here before saving.
 
 use serde::{Deserialize, Serialize};
 
@@ -7,6 +7,8 @@ use crate::InputError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
+    /// Minimum stock for products that set none of their own; 0 or blank means no minimum.
+    pub inventory_low_stock_threshold: String,
     pub pricebook_currency: String,
     pub pricebook_usd_to_jmd_rate: String,
     pub pricebook_default_margin: String,
@@ -27,6 +29,7 @@ pub const DEFAULT_VALIDITY_DAYS: i64 = 30;
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            inventory_low_stock_threshold: "0".into(),
             pricebook_currency: "USD".into(),
             pricebook_usd_to_jmd_rate: format!("{DEFAULT_EXCHANGE_RATE_JMD:.2}"),
             pricebook_default_margin: "30".into(),
@@ -42,11 +45,20 @@ impl Default for AppSettings {
 /// value on one page never blocks, or slips in with, a save on another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsGroup {
+    Inventory,
     PriceBook,
     Quotations,
 }
 
 impl AppSettings {
+    /// The minimum stock for products with none of their own; 0 when none is saved.
+    #[must_use]
+    pub fn low_stock_threshold(&self) -> f64 {
+        parse_number(&self.inventory_low_stock_threshold)
+            .filter(|level| *level > 0.0)
+            .unwrap_or(0.0)
+    }
+
     /// The saved exchange rate, or [`DEFAULT_EXCHANGE_RATE_JMD`] if it is not a positive number.
     #[must_use]
     pub fn exchange_rate_jmd(&self) -> f64 {
@@ -79,6 +91,9 @@ impl AppSettings {
     pub fn with_group(&self, group: SettingsGroup, from: &AppSettings) -> AppSettings {
         let mut merged = self.clone();
         match group {
+            SettingsGroup::Inventory => {
+                merged.inventory_low_stock_threshold = from.inventory_low_stock_threshold.clone();
+            }
             SettingsGroup::PriceBook => {
                 merged.pricebook_currency = from.pricebook_currency.clone();
                 merged.pricebook_usd_to_jmd_rate = from.pricebook_usd_to_jmd_rate.clone();
@@ -117,6 +132,10 @@ impl AppSettings {
     /// Fails when a value is missing, out of range or not finite.
     pub fn validate(&self) -> Result<(), InputError> {
         let number = |text: &str| text.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+        let threshold = self.inventory_low_stock_threshold.trim();
+        if !threshold.is_empty() && !number(threshold).is_some_and(|level| level >= 0.0) {
+            return Err(InputError("The low stock level must be 0 or more."));
+        }
         if self.pricebook_currency.trim().is_empty() {
             return Err(InputError("Enter a currency."));
         }
@@ -181,6 +200,20 @@ mod tests {
         );
         assert!(merged.group_eq(SettingsGroup::PriceBook, &saved));
         assert!(!merged.group_eq(SettingsGroup::Quotations, &saved));
+    }
+
+    #[test]
+    fn a_blank_or_unreadable_low_stock_level_means_no_minimum() {
+        let with = |text: &str| AppSettings {
+            inventory_low_stock_threshold: text.into(),
+            ..AppSettings::default()
+        };
+        assert_eq!(with("5").low_stock_threshold(), 5.0);
+        assert_eq!(with("").low_stock_threshold(), 0.0);
+        assert_eq!(with("-2").low_stock_threshold(), 0.0);
+        assert_eq!(with("").validate(), Ok(()));
+        assert!(with("-2").validate().is_err());
+        assert!(with("lots").validate().is_err());
     }
 
     #[test]

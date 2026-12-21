@@ -180,7 +180,9 @@ fn open_main_window(startup: Startup, cx: &mut App) {
             app_id: Some(APP_ID.into()),
             titlebar: Some(TitlebarOptions {
                 title: Some(APP_NAME.into()),
-                appears_transparent: true,
+                // macOS keeps its traffic lights over the app. Elsewhere the system title bar
+                // stays, since it carries the minimise, maximise and close buttons.
+                appears_transparent: cfg!(target_os = "macos"),
                 ..Default::default()
             }),
             ..Default::default()

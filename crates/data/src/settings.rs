@@ -1,11 +1,14 @@
 use anyhow::Result;
 use rusqlite::Connection;
 
-use vassl_tools_core::Permission;
+use vassl_tools_core::{license, Permission};
 
 use crate::{audit::log_audit, get_setting, session, set_setting, write};
 
 pub use vassl_tools_core::{AppSettings, SettingsGroup};
+
+/// The same key the previous app used, so an imported database stays licensed.
+const LICENSE_KEY: &str = "license.key";
 
 /// Workspace defaults. Any signed-in user may read them (see the crate's read policy).
 ///
@@ -16,6 +19,8 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
     session::require(conn, &[])?;
     let defaults = AppSettings::default();
     Ok(AppSettings {
+        inventory_low_stock_threshold: get_setting(conn, "inventory.low_stock_threshold")?
+            .unwrap_or(defaults.inventory_low_stock_threshold),
         pricebook_currency: get_setting(conn, "pricebook.currency")?
             .unwrap_or(defaults.pricebook_currency),
         pricebook_usd_to_jmd_rate: get_setting(conn, "pricebook.usd_to_jmd_rate")?
@@ -75,7 +80,46 @@ pub fn save_settings_group(
     })
 }
 
+/// The license key saved for this workspace, if any. It is read before anything else is loaded.
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, or the database cannot be read.
+pub fn load_license_key(conn: &Connection) -> Result<Option<String>> {
+    session::require(conn, &[])?;
+    get_setting(conn, LICENSE_KEY)
+}
+
+/// Saves the license key, which the caller has already checked. Any signed-in user may enter
+/// one. The audit log records it with all but the last group hidden.
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, or the database cannot be written.
+pub fn save_license_key(conn: &Connection, key: &str) -> Result<()> {
+    write(conn, |conn| {
+        session::require(conn, &[])?;
+        let key = key.trim().to_uppercase();
+        set_setting(conn, LICENSE_KEY, &key)?;
+        let shown = serde_json::json!({ "license_key": license::mask_key(&key) });
+        log_audit(
+            conn,
+            "settings",
+            0,
+            "update",
+            Option::<&serde_json::Value>::None,
+            Some(&shown),
+        )?;
+        Ok(())
+    })
+}
+
 fn save_all(conn: &Connection, settings: &AppSettings) -> Result<()> {
+    set_setting(
+        conn,
+        "inventory.low_stock_threshold",
+        &settings.inventory_low_stock_threshold,
+    )?;
     set_setting(conn, "pricebook.currency", &settings.pricebook_currency)?;
     set_setting(
         conn,
@@ -125,6 +169,31 @@ mod tests {
             )
             .unwrap();
         assert_eq!(audited, 1);
+    }
+
+    #[test]
+    fn the_license_key_is_kept_and_audited_without_revealing_it() {
+        let conn = signed_in_conn();
+        assert_eq!(load_license_key(&conn).unwrap(), None);
+        save_license_key(&conn, " vassl-aaaaa-bbbbb-ccccc-ddddd ").unwrap();
+        assert_eq!(
+            load_license_key(&conn).unwrap().as_deref(),
+            Some("VASSL-AAAAA-BBBBB-CCCCC-DDDDD")
+        );
+        let audited: String = conn
+            .query_row(
+                "SELECT new_value FROM audit_log WHERE table_name = 'settings'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(
+            audited.contains("DDDDD") && !audited.contains("AAAAA"),
+            "{audited}"
+        );
+
+        crate::sign_out(&conn).unwrap();
+        assert!(load_license_key(&conn).is_err());
     }
 
     #[test]

@@ -47,6 +47,7 @@ pub(crate) struct ViewCtx<'a> {
     pub supplier_sort_ascending: bool,
     /// A spreadsheet import is running.
     pub importing: bool,
+    pub licensing: &'a crate::license_view::Licensing,
     pub updates: &'a crate::updates::UpdateStatus,
     pub audit_filter: &'a str,
     pub audit_filter_input: &'a gpui::Entity<InputState>,
@@ -585,6 +586,17 @@ pub(crate) fn usd(amount: f64) -> String {
     format!("US$ {}", grouped(amount))
 }
 
+/// An amount in the currency it was recorded in.
+pub(crate) fn money(currency: &str, amount: f64) -> String {
+    if currency.eq_ignore_ascii_case("USD") {
+        usd(amount)
+    } else if currency.eq_ignore_ascii_case("JMD") {
+        jmd(amount)
+    } else {
+        format!("{currency} {}", grouped(amount))
+    }
+}
+
 /// Money in Jamaican dollars.
 pub(crate) fn jmd(amount: f64) -> String {
     format!("J$ {}", grouped(amount))
@@ -620,6 +632,9 @@ mod tests {
         assert_eq!(grouped(1234567.891), "1,234,567.89");
         assert_eq!(grouped(-1500.0), "-1,500.00");
         assert_eq!(jmd(23287.5), "J$ 23,287.50");
+        assert_eq!(money("usd", 5.0), "US$ 5.00");
+        assert_eq!(money("JMD", 18000.0), "J$ 18,000.00");
+        assert_eq!(money("GBP", 1500.0), "GBP 1,500.00");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The record table of each section, with its loading, error and empty states.
 
 use super::{
-    empty_state, project_status_tag, quotation_status_tag, section_icon, stock_level_tag, usd,
+    empty_state, money, project_status_tag, quotation_status_tag, section_icon, stock_level_tag,
     ViewCtx,
 };
 use crate::{app::Section, forms::quantity_text, forms::StockDirection, theme::Theme, RootView};
@@ -435,12 +435,12 @@ fn price_table(v: &ViewCtx<'_>, limit: usize) -> RecordTable {
                 subtitle: format!(
                     "from {} · cost {} + duty {} · {:.0}% markup",
                     entry.effective_date,
-                    usd(entry.cost_price_usd),
-                    usd(entry.duty_cost_usd),
+                    money(&entry.currency, entry.cost_price_usd),
+                    money(&entry.currency, entry.duty_cost_usd),
                     entry.markup_percent
                 )
                 .into(),
-                value: format!("{} {:.2}", entry.currency, entry.selling_price_usd).into(),
+                value: money(&entry.currency, entry.selling_price_usd).into(),
                 status: if current {
                     Tag::success().outline().rounded_full().child("Current")
                 } else {

@@ -8,8 +8,8 @@ use gpui_component::{
 use vassl_tools_core::{AcquisitionType, Permission, PriceEntry, Product, Project, Supplier};
 
 use super::{
-    confirm_delete, delete_button, detail_line, empty_state, optional_text, project_status_tag,
-    quotation, quotation_status_tag, stock_level_tag, usd, ViewCtx,
+    confirm_delete, delete_button, detail_line, empty_state, money, optional_text,
+    project_status_tag, quotation, quotation_status_tag, stock_level_tag, ViewCtx,
 };
 use crate::{
     app::Section,
@@ -126,7 +126,7 @@ fn product_detail(v: &ViewCtx<'_>, product: &Product, cx: &mut Context<RootView>
     let price = if v.user.can(Permission::Pricebook) {
         v.data
             .current_price(product.id)
-            .map(|entry| format!("{} {:.2}", entry.currency, entry.selling_price_usd))
+            .map(|entry| money(&entry.currency, entry.selling_price_usd))
     } else {
         Some("Restricted".to_owned())
     };
@@ -161,9 +161,14 @@ fn product_detail(v: &ViewCtx<'_>, product: &Product, cx: &mut Context<RootView>
                 theme,
                 "Minimum",
                 &format!(
-                    "{} {}",
-                    quantity_text(product.min_stock_level),
-                    product.unit
+                    "{} {}{}",
+                    quantity_text(v.data.minimum_stock(product)),
+                    product.unit,
+                    if product.min_stock_level <= 0.0 && v.data.low_stock_threshold > 0.0 {
+                        " (default)"
+                    } else {
+                        ""
+                    }
                 ),
             ),
             detail_line(
@@ -333,11 +338,11 @@ fn price_detail(v: &ViewCtx<'_>, entry: &PriceEntry, cx: &mut Context<RootView>)
                 .text_size(px(22.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.bright_white)
-                .child(format!("{} {:.2}", entry.currency, entry.selling_price_usd)),
+                .child(money(&entry.currency, entry.selling_price_usd)),
         )
         .child(pair(
-            detail_line(theme, "Cost", &usd(entry.cost_price_usd)),
-            detail_line(theme, "Duty", &usd(entry.duty_cost_usd)),
+            detail_line(theme, "Cost", &money(&entry.currency, entry.cost_price_usd)),
+            detail_line(theme, "Duty", &money(&entry.currency, entry.duty_cost_usd)),
         ))
         .child(pair(
             detail_line(theme, "Markup", &format!("{}%", entry.markup_percent)),

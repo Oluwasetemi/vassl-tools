@@ -33,6 +33,8 @@ pub(crate) struct Workspace {
     pub suppliers: Collection<Supplier>,
     pub products: Collection<Product>,
     pub on_hand: HashMap<i64, f64>,
+    /// The workspace's minimum for products that set none; 0 until settings are read.
+    pub low_stock_threshold: f64,
     pub price_entries: Collection<PriceEntry>,
     pub quotations: Collection<Quotation>,
     pub projects: Collection<Project>,
@@ -94,7 +96,12 @@ impl Workspace {
     }
 
     pub fn stock_level(&self, product: &Product) -> StockLevel {
-        product.stock_level(self.on_hand(product.id))
+        product.stock_level(self.on_hand(product.id), self.low_stock_threshold)
+    }
+
+    /// The minimum in force for `product`: its own, or the workspace's.
+    pub fn minimum_stock(&self, product: &Product) -> f64 {
+        product.minimum_stock(self.low_stock_threshold)
     }
 
     /// How many products need restocking, without sorting them (the sidebar badge).
@@ -115,7 +122,7 @@ impl Workspace {
             .filter(|product| self.stock_level(product).needs_restock())
             .collect::<Vec<_>>();
         alerts.sort_by(|left, right| {
-            let cover = |product: &Product| self.on_hand(product.id) / product.min_stock_level;
+            let cover = |product: &Product| self.on_hand(product.id) / self.minimum_stock(product);
             cover(left).total_cmp(&cover(right))
         });
         alerts
@@ -410,7 +417,10 @@ impl RootView {
             cx,
             |conn| load_app_settings(conn),
             |this, result, window, cx| match result {
-                Ok(settings) => this.settings_form.apply(settings, window, cx),
+                Ok(settings) => {
+                    this.data.low_stock_threshold = settings.low_stock_threshold();
+                    this.settings_form.apply(settings, window, cx);
+                }
                 Err(err) => this.settings_form.state.error = Some(format!("{err:#}")),
             },
         );
