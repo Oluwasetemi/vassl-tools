@@ -166,6 +166,8 @@ pub(super) fn section_table(
         .into_any_element();
     }
     let limit = v.row_limit(section);
+    // Only rows that end up on screen can be moved to with the arrows.
+    v.row_ids.borrow_mut().clear();
     let table = match section {
         Section::Inventory => inventory_table(v, limit),
         Section::Pricebook => price_table(v, limit),

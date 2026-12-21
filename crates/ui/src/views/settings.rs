@@ -616,10 +616,13 @@ fn theme_control(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement {
             } else {
                 button.outline()
             };
-            button.on_click(cx.listener(move |this, _, window, cx| {
+            let button = button.on_click(cx.listener(move |this, _, window, cx| {
                 let saved = if value { "light" } else { "dark" };
                 this.set_preference(appearance::THEME.into(), Some(saved.into()), window, cx);
-            }))
+            }));
+            div()
+                .debug_selector(move || format!("theme-{label}"))
+                .child(button)
         }))
         .into_any_element()
 }
@@ -639,7 +642,11 @@ fn text_size_control(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement 
         .items_center()
         .child(step("settings-smaller", "Smaller", -1.0, cx))
         .child(value_text(v.theme, format!("{percent}%")))
-        .child(step("settings-larger", "Larger", 1.0, cx))
+        .child(
+            div()
+                .debug_selector(|| "settings-larger".into())
+                .child(step("settings-larger", "Larger", 1.0, cx)),
+        )
         .into_any_element()
 }
 

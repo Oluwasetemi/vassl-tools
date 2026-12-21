@@ -30,7 +30,7 @@ pub(crate) struct ProductForm {
     duty: Entity<InputState>,
     replacement: Entity<InputState>,
     /// Only for a new product.
-    initial_stock: Entity<InputState>,
+    pub(crate) initial_stock: Entity<InputState>,
     notes: Entity<InputState>,
     supplier: Picker<i64>,
     end_of_life: bool,

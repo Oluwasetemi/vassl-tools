@@ -247,6 +247,7 @@ impl RootView {
                 div()
                     .p(px(10.))
                     .rounded(px(10.))
+                    .debug_selector(|| "restore-source".into())
                     .bg(theme.main_bg)
                     .text_size(crate::text_size(12.))
                     .text_color(theme.foreground)

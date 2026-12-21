@@ -862,6 +862,7 @@ impl Render for RootView {
         }
 
         shell
+            .key_context(actions::KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &OpenSearch, window, cx| {
                 this.open_search(window, cx);

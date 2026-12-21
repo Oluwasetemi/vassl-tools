@@ -363,6 +363,7 @@ pub(crate) fn form_overlay(
                         )
                         .child(
                             Button::new(SharedString::from(format!("{}-save", frame.id)))
+                                .debug_selector(|| "form-save".into())
                                 .primary()
                                 .loading(saving)
                                 .disabled(saving)

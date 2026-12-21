@@ -58,10 +58,10 @@ pub(crate) fn with_menu(
     cell: usize,
     actions: Vec<RowAction>,
 ) -> AnyElement {
+    let name = format!("row-menu-{section:?}-{id}-{cell}");
     div()
-        .id(gpui::SharedString::from(format!(
-            "row-menu-{section:?}-{id}-{cell}"
-        )))
+        .id(gpui::SharedString::from(name.clone()))
+        .debug_selector(move || name)
         .w_full()
         .min_w_0()
         .child(content)

@@ -43,6 +43,9 @@ actions!(
     ]
 );
 
+/// The key context of the signed-in workspace.
+pub(crate) const KEY_CONTEXT: &str = "Workspace";
+
 /// A shortcut as Settings lists it.
 pub struct Shortcut {
     /// Names the command in saved overrides.
@@ -190,8 +193,9 @@ pub fn key_bindings(keys: &[String]) -> Vec<KeyBinding> {
             "vassl::DecreaseFontSize" => KeyBinding::new(keys, ZoomOut, None),
             "escape" => KeyBinding::new(keys, DismissOverlay, None),
             "enter" => KeyBinding::new(keys, SubmitOverlay, None),
-            "up" => KeyBinding::new(keys, SelectPreviousRow, None),
-            "down" => KeyBinding::new(keys, SelectNextRow, None),
+            // Scoped to the workspace, so an open menu or a text field keeps its own arrows.
+            "up" => KeyBinding::new(keys, SelectPreviousRow, Some(KEY_CONTEXT)),
+            "down" => KeyBinding::new(keys, SelectNextRow, Some(KEY_CONTEXT)),
             other => unreachable!("no action for the shortcut {other}"),
         })
         .collect();
