@@ -88,14 +88,14 @@ pub(super) fn detail(v: &ViewCtx<'_>, entry: &AuditEntry) -> AnyElement {
         )
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(crate::text_size(13.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.bright_white)
                 .child("What changed"),
         )
         .child(if changes.is_empty() {
             div()
-                .text_size(px(13.))
+                .text_size(crate::text_size(13.))
                 .text_color(theme.muted_strong)
                 .child("No field values were recorded for this change.")
                 .into_any_element()
@@ -110,14 +110,14 @@ pub(super) fn detail(v: &ViewCtx<'_>, entry: &AuditEntry) -> AnyElement {
                         .bg(theme.main_bg)
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(crate::text_size(11.))
                                 .text_color(theme.muted)
                                 .child(change.field.replace('_', " ")),
                         )
                         .when_some(change.before, |this, before| {
                             this.child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(crate::text_size(12.))
                                     .text_color(theme.bright_red)
                                     .child(format!("− {before}")),
                             )
@@ -125,7 +125,7 @@ pub(super) fn detail(v: &ViewCtx<'_>, entry: &AuditEntry) -> AnyElement {
                         .when_some(change.after, |this, after| {
                             this.child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(crate::text_size(12.))
                                     .text_color(theme.bright_green)
                                     .child(format!("+ {after}")),
                             )

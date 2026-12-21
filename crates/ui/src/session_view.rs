@@ -211,7 +211,7 @@ fn import_banner(theme: &Theme, import: &LegacyImport) -> Option<gpui::AnyElemen
             .child(h_flex().child(tag))
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(crate::text_size(13.))
                     .text_color(theme.muted_strong)
                     .child(text),
             )
@@ -321,7 +321,7 @@ pub(crate) fn auth_screen(
         .when_some(form.error.as_deref(), |this, error| {
             this.child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(crate::text_size(13.))
                     .text_color(theme.bright_red)
                     .child(error.to_owned()),
             )
@@ -380,14 +380,14 @@ pub(crate) fn card(theme: &Theme, title: &'static str, subtitle: impl Into<Share
                 .gap_1()
                 .child(
                     div()
-                        .text_size(px(22.))
+                        .text_size(crate::text_size(22.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.bright_white)
                         .child(title),
                 )
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(crate::text_size(13.))
                         .text_color(theme.muted_strong)
                         .child(subtitle.into()),
                 ),

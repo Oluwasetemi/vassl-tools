@@ -41,11 +41,12 @@ use std::{
 pub use audit::{latest_audit, list_audit, log_audit, AuditPage};
 pub use auth::{
     change_own_password, create_first_admin, create_user, get_user, hash_password, list_users,
-    reset_password, set_user_status, sign_in, update_user, update_user_permissions, user_count,
-    verify_password, NewUser, UserUpdate,
+    reset_password, set_user_status, sign_in, sign_out, update_user, update_user_permissions,
+    user_count, verify_password, NewUser, UserUpdate,
 };
 pub use backup::{
-    apply_staged_restore, backup_database, stage_restore, staged_restore_path, DatabaseLock,
+    apply_staged_restore, backup_database, last_backup_at, stage_reset, stage_restore,
+    staged_restore_path, DatabaseLock,
 };
 pub use import::import_rows;
 pub use legacy::{find_legacy_database, ImportReport, LegacyImport};
@@ -54,7 +55,10 @@ pub use price_book::{
     create_price_entry, delete_price_entry, get_price_entry, list_price_entries,
     list_price_entries_for_product, record_purchase_price, update_price_entry,
 };
-pub use products::{create_product, delete_product, get_product, list_products, update_product};
+pub use products::{
+    create_product, create_product_with_stock, delete_product, get_product, list_products,
+    update_product,
+};
 pub use projects::{create_project, delete_project, get_project, list_projects, update_project};
 pub use quotations::{
     add_quotation_item, create_quotation, delete_quotation, delete_quotation_item, get_quotation,
@@ -62,10 +66,10 @@ pub use quotations::{
     set_quotation_status, update_quotation, update_quotation_item,
 };
 pub use rusqlite::Connection;
-pub use session::{current_user, require, sign_out, AccessError};
+pub use session::{current_user, require, AccessError};
 pub use settings::{
-    load_app_settings, load_license_key, save_app_settings, save_license_key, save_settings_group,
-    AppSettings, SettingsGroup,
+    load_app_settings, load_license_key, load_preferences, save_app_settings, save_license_key,
+    save_preference, save_settings_group, AppSettings, SettingsGroup,
 };
 pub use stock_entries::{
     create_stock_entry, current_stock_for_product, get_stock_entry, list_stock_entries_for_product,
@@ -379,6 +383,68 @@ pub(crate) fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<(
         (key, value),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+
+    #[test]
+    fn signing_in_and_out_is_audited() {
+        let conn = test_support::signed_in_conn();
+        sign_out(&conn).unwrap();
+        // Signing out twice records it once.
+        sign_out(&conn).unwrap();
+        sign_in(&conn, "admin", "secret123").unwrap().unwrap();
+        let actions: Vec<_> = list_audit(&conn, "sign", 10)
+            .unwrap()
+            .entries
+            .into_iter()
+            .map(|entry| entry.action)
+            .collect();
+        assert_eq!(actions, ["sign_in", "sign_out"]);
+        // Signing in is not a change to the data.
+        assert!(latest_audit(&conn)
+            .unwrap()
+            .is_none_or(|entry| !entry.action.starts_with("sign")));
+    }
+
+    #[test]
+    fn a_new_product_can_start_with_stock() {
+        let conn = test_support::signed_in_conn();
+        let mut draft = vassl_tools_core::NewProduct {
+            sku: "CAM-1".into(),
+            name: "Camera".into(),
+            category: None,
+            unit: "pcs".into(),
+            min_stock_level: 0.0,
+            description: None,
+            notes: None,
+            preferred_supplier_id: None,
+            model_number: None,
+            part_number: None,
+            duty_percent: 0.0,
+            end_of_life: false,
+            replacement: None,
+        };
+        let product = create_product_with_stock(&conn, draft.clone(), 4.0).unwrap();
+        assert_eq!(current_stock_for_product(&conn, product.id).unwrap(), 4.0);
+        draft.sku = "CAM-2".into();
+        assert!(create_product_with_stock(&conn, draft, -1.0).is_err());
+        assert_eq!(list_products(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn preferences_are_limited_to_appearance_and_shortcuts() {
+        let conn = test_support::signed_in_conn();
+        save_preference(&conn, "appearance.theme", Some("light")).unwrap();
+        assert!(save_preference(&conn, "license.key", Some("x")).is_err());
+        sign_out(&conn).unwrap();
+        let read = load_preferences(&conn).unwrap();
+        assert_eq!(read.len(), 1);
+        assert_eq!(read["appearance.theme"], "light");
+        assert!(save_preference(&conn, "appearance.theme", None).is_err());
+    }
 }
 
 #[cfg(test)]

@@ -14,7 +14,7 @@ use std::{
 
 use crate::{get_setting, set_setting};
 
-const IMPORT_MARKER: &str = "legacy_import.source";
+pub(crate) const IMPORT_MARKER: &str = "legacy_import.source";
 
 /// Copied in dependency order so parents exist before children.
 const TABLES: &[&str] = &[

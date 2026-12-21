@@ -26,107 +26,181 @@ actions!(
         DismissOverlay,
         /// Saves the open form, like pressing its main button.
         SubmitOverlay,
+        /// Makes the text larger.
+        ZoomIn,
+        /// Makes the text smaller.
+        ZoomOut,
+        /// Picks the row above the selected one.
+        SelectPreviousRow,
+        /// Picks the row below the selected one.
+        SelectNextRow,
+        /// Opens Settings on the About page.
+        ShowAbout,
+        /// Opens Settings on the Help page.
+        ShowHelp,
+        /// Rebuilds the menus, so they show the current shortcuts.
+        RefreshMenus,
     ]
 );
 
-/// A default shortcut as Settings lists it.
+/// A shortcut as Settings lists it.
 pub struct Shortcut {
-    /// Keystroke in `KeyBinding` syntax; `secondary` is Cmd on macOS and Ctrl elsewhere.
+    /// Names the command in saved overrides.
+    pub id: &'static str,
+    /// Default keystroke in `KeyBinding` syntax; `secondary` is Cmd on macOS and Ctrl elsewhere.
     pub keys: &'static str,
     pub label: &'static str,
     pub description: &'static str,
 }
 
-/// Every default shortcut, in the order Settings lists them. [`key_bindings`] binds these keys.
-pub const SHORTCUTS: [Shortcut; 13] = [
+impl Shortcut {
+    /// Escape, Enter and the arrows stay as they are: text fields and lists depend on them.
+    pub fn can_change(&self) -> bool {
+        self.keys.starts_with("secondary-")
+    }
+}
+
+/// Every shortcut, in the order Settings lists them.
+pub const SHORTCUTS: [Shortcut; 17] = [
     Shortcut {
+        id: "vassl::FocusSearch",
         keys: "secondary-k",
         label: "Search",
         description: "Find products, suppliers, projects and quotations.",
     },
     Shortcut {
+        id: "vassl::OpenGlobalSearch",
         keys: "secondary-shift-f",
         label: "Search (alternative)",
         description: "The shortcut the previous app used for search.",
     },
     Shortcut {
+        id: "vassl::NewRecord",
         keys: "secondary-n",
         label: "New record",
         description: "Runs the current page's main button, such as New product.",
     },
     Shortcut {
+        id: "vassl::OpenDashboard",
         keys: "secondary-0",
         label: "Dashboard",
         description: "Go to the dashboard.",
     },
     Shortcut {
+        id: "vassl::OpenInventory",
         keys: "secondary-1",
         label: "Inventory",
         description: "Go to inventory.",
     },
     Shortcut {
+        id: "vassl::OpenQuotations",
         keys: "secondary-2",
         label: "Quotations",
         description: "Go to quotations.",
     },
     Shortcut {
+        id: "vassl::OpenPriceBook",
         keys: "secondary-3",
         label: "Pricebook",
         description: "Go to the price book.",
     },
     Shortcut {
+        id: "vassl::OpenSuppliers",
         keys: "secondary-4",
         label: "Suppliers",
         description: "Go to suppliers.",
     },
     Shortcut {
+        id: "vassl::OpenProjects",
         keys: "secondary-5",
         label: "Projects",
         description: "Go to projects.",
     },
     Shortcut {
+        id: "vassl::OpenAuditLog",
         keys: "secondary-shift-a",
         label: "Audit log",
         description: "Go to the audit log (administrators).",
     },
     Shortcut {
+        id: "vassl::OpenSettings",
         keys: "secondary-,",
         label: "Settings",
         description: "Open Settings.",
     },
     Shortcut {
+        id: "vassl::IncreaseFontSize",
+        keys: "secondary-=",
+        label: "Larger text",
+        description: "Make the text one step larger.",
+    },
+    Shortcut {
+        id: "vassl::DecreaseFontSize",
+        keys: "secondary--",
+        label: "Smaller text",
+        description: "Make the text one step smaller.",
+    },
+    Shortcut {
+        id: "escape",
         keys: "escape",
         label: "Close form",
         description: "Closes the open form or search without saving.",
     },
     Shortcut {
+        id: "enter",
         keys: "enter",
         label: "Save form",
         description:
             "Saves the open form. Multi-line notes and open lists keep Enter for themselves.",
     },
+    Shortcut {
+        id: "up",
+        keys: "up",
+        label: "Previous row",
+        description: "Selects the row above in a list.",
+    },
+    Shortcut {
+        id: "down",
+        keys: "down",
+        label: "Next row",
+        description: "Selects the row below in a list.",
+    },
 ];
 
-/// The default shortcuts, one per entry of [`SHORTCUTS`].
-pub fn key_bindings() -> Vec<KeyBinding> {
-    let [search, search_alt, new, dashboard, inventory, quotations, pricebook, suppliers, projects, audit, settings, dismiss, submit] =
-        SHORTCUTS.map(|shortcut| shortcut.keys);
-    vec![
-        // Bound last so it wins when a menu or hint shows the search shortcut.
-        KeyBinding::new(search_alt, OpenSearch, None),
-        KeyBinding::new(search, OpenSearch, None),
-        KeyBinding::new(new, NewRecord, None),
-        KeyBinding::new(dashboard, ShowDashboard, None),
-        KeyBinding::new(inventory, ShowInventory, None),
-        KeyBinding::new(quotations, ShowQuotations, None),
-        KeyBinding::new(pricebook, ShowPricebook, None),
-        KeyBinding::new(suppliers, ShowSuppliers, None),
-        KeyBinding::new(projects, ShowProjects, None),
-        KeyBinding::new(audit, ShowAuditLog, None),
-        KeyBinding::new(settings, ShowSettings, None),
-        // No context: text inputs, lists and menus bind these keys in their own contexts, which
+/// Bindings for `keys`, which holds one keystroke per entry of [`SHORTCUTS`].
+pub fn key_bindings(keys: &[String]) -> Vec<KeyBinding> {
+    let mut bindings: Vec<_> = SHORTCUTS
+        .iter()
+        .zip(keys)
+        // No context: text inputs, lists and menus bind their keys in their own contexts, which
         // take precedence, and pass them on when they have nothing to do with them.
-        KeyBinding::new(dismiss, DismissOverlay, None),
-        KeyBinding::new(submit, SubmitOverlay, None),
-    ]
+        .map(|(shortcut, keys)| match shortcut.id {
+            "vassl::FocusSearch" => KeyBinding::new(keys, OpenSearch, None),
+            "vassl::OpenGlobalSearch" => KeyBinding::new(keys, OpenSearch, None),
+            "vassl::NewRecord" => KeyBinding::new(keys, NewRecord, None),
+            "vassl::OpenDashboard" => KeyBinding::new(keys, ShowDashboard, None),
+            "vassl::OpenInventory" => KeyBinding::new(keys, ShowInventory, None),
+            "vassl::OpenQuotations" => KeyBinding::new(keys, ShowQuotations, None),
+            "vassl::OpenPriceBook" => KeyBinding::new(keys, ShowPricebook, None),
+            "vassl::OpenSuppliers" => KeyBinding::new(keys, ShowSuppliers, None),
+            "vassl::OpenProjects" => KeyBinding::new(keys, ShowProjects, None),
+            "vassl::OpenAuditLog" => KeyBinding::new(keys, ShowAuditLog, None),
+            "vassl::OpenSettings" => KeyBinding::new(keys, ShowSettings, None),
+            "vassl::IncreaseFontSize" => KeyBinding::new(keys, ZoomIn, None),
+            "vassl::DecreaseFontSize" => KeyBinding::new(keys, ZoomOut, None),
+            "escape" => KeyBinding::new(keys, DismissOverlay, None),
+            "enter" => KeyBinding::new(keys, SubmitOverlay, None),
+            "up" => KeyBinding::new(keys, SelectPreviousRow, None),
+            "down" => KeyBinding::new(keys, SelectNextRow, None),
+            other => unreachable!("no action for the shortcut {other}"),
+        })
+        .collect();
+    // Bound last wins when a menu shows a shortcut, so the main search key goes after the other.
+    bindings.reverse();
+    bindings
+}
+
+/// The bindings before any override.
+pub fn default_key_bindings() -> Vec<KeyBinding> {
+    key_bindings(&SHORTCUTS.map(|shortcut| shortcut.keys.to_owned()))
 }

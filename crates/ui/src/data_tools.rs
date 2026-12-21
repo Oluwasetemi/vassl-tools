@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use gpui::{div, prelude::*, px, AnyElement, Context, PathPromptOptions, Window};
 use gpui_component::{notification::Notification, v_flex, WindowExt as _};
 use vassl_tools_core::{ImportSummary, Permission};
-use vassl_tools_data::{backup_database, import_rows, stage_restore};
+use vassl_tools_data::{backup_database, import_rows, stage_reset, stage_restore};
 
 use crate::{
     forms::{form_overlay, FormFrame, FormState, SaveState},
@@ -14,7 +14,7 @@ use crate::{
     RootView,
 };
 
-/// A restore waiting for the administrator to confirm it.
+/// A restore, or with no `source` a reset, waiting for the administrator to confirm it.
 #[derive(Default)]
 pub(crate) struct RestoreConfirm {
     pub state: FormState,
@@ -126,8 +126,9 @@ impl RootView {
                     window,
                     cx,
                     move |conn| backup_database(conn, &dest),
-                    move |_, result, window, cx| match result {
+                    move |this, result, window, cx| match result {
                         Ok(()) => {
+                            this.data.last_backup = Some(chrono::Utc::now().to_rfc3339());
                             cx.reveal_path(&shown);
                             window.push_notification(
                                 Notification::success(format!("Saved to {}", shown.display()))
@@ -167,18 +168,28 @@ impl RootView {
         .detach();
     }
 
+    /// Asks before replacing the data with an empty database.
+    pub(crate) fn choose_reset(&mut self, cx: &mut Context<Self>) {
+        self.restore.source = None;
+        self.restore.state.open_new();
+        cx.notify();
+    }
+
     fn confirm_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(source), Some(db_path)) = (self.restore.source.clone(), self.db_path.clone())
-        else {
+        let Some(db_path) = self.db_path.clone() else {
             return;
         };
+        let source = self.restore.source.clone();
         if !self.begin_save() {
             return;
         }
         self.run_db(
             window,
             cx,
-            move |conn| stage_restore(conn, &source, &db_path),
+            move |conn| match source {
+                Some(source) => stage_restore(conn, &source, &db_path),
+                None => stage_reset(conn, &db_path),
+            },
             |this, result, _, cx| {
                 this.finish_save();
                 match result {
@@ -202,19 +213,32 @@ impl RootView {
         save: SaveState,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let source = self
-            .restore
-            .source
-            .as_ref()
-            .map_or_else(String::new, |path| path.display().to_string());
+        let resetting = self.restore.source.is_none();
+        let source = self.restore.source.as_ref().map_or_else(
+            || "Accounts, products, prices, quotations and history.".to_owned(),
+            |path| path.display().to_string(),
+        );
         form_overlay(
             FormFrame {
                 id: "restore-confirm",
-                title: "Restore this backup?",
-                subtitle: "VASSL Tools will restart and use the backup instead of the current \
-                           data. The current database is kept beside it, renamed \
-                           \"before-restore\", so nothing is lost.",
-                save_label: "Restore and restart",
+                title: if resetting {
+                    "Reset all data?"
+                } else {
+                    "Restore this backup?"
+                },
+                subtitle: if resetting {
+                    "VASSL Tools will restart empty, at first-run setup. The current database \
+                     is kept beside it, renamed \"before-restore\"."
+                } else {
+                    "VASSL Tools will restart and use the backup instead of the current data. \
+                     The current database is kept beside it, renamed \"before-restore\", so \
+                     nothing is lost."
+                },
+                save_label: if resetting {
+                    "Reset and restart"
+                } else {
+                    "Restore and restart"
+                },
                 width: 520.,
             },
             theme,
@@ -224,7 +248,7 @@ impl RootView {
                     .p(px(10.))
                     .rounded(px(10.))
                     .bg(theme.main_bg)
-                    .text_size(px(12.))
+                    .text_size(crate::text_size(12.))
                     .text_color(theme.foreground)
                     .child(source),
             ),

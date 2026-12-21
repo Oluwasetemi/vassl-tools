@@ -3,7 +3,7 @@ use gpui_component::{input::InputState, notification::Notification, WindowExt as
 use vassl_tools_core::AuthUser;
 use vassl_tools_data::{save_settings_group, AppSettings, SettingsGroup};
 
-use super::{input_with, set, text_input, value, FormState};
+use super::{input_with, picker, set, text_input, value, Choice, FormState, Picker};
 use crate::{settings_pages::SettingsPage, RootView};
 
 /// The Settings screen: which page is open, its search, and the workspace defaults being edited.
@@ -16,6 +16,12 @@ pub(crate) struct SettingsForm {
     pub search: Entity<InputState>,
     saved: AppSettings,
     pub low_stock: Entity<InputState>,
+    pub default_unit: Entity<InputState>,
+    pub sku_auto: bool,
+    pub sku_fields: Entity<InputState>,
+    pub sku_separator: Entity<InputState>,
+    /// Appearance, saved as chosen rather than with the Save button.
+    pub font: Picker<String>,
     pub currency: Entity<InputState>,
     pub rate: Entity<InputState>,
     pub margin: Entity<InputState>,
@@ -41,6 +47,11 @@ impl SettingsForm {
             page: SettingsPage::default(),
             search: text_input("Search settings", window, cx),
             low_stock: input_with(defaults.inventory_low_stock_threshold.clone(), window, cx),
+            default_unit: input_with(defaults.inventory_default_unit.clone(), window, cx),
+            sku_auto: defaults.sku_auto(),
+            sku_fields: input_with(defaults.inventory_sku_fields.clone(), window, cx),
+            sku_separator: input_with(defaults.inventory_sku_separator.clone(), window, cx),
+            font: picker(font_choices(cx), window, cx),
             currency: input_with(defaults.pricebook_currency.clone(), window, cx),
             rate: input_with(defaults.pricebook_usd_to_jmd_rate.clone(), window, cx),
             margin: input_with(defaults.pricebook_default_margin.clone(), window, cx),
@@ -58,26 +69,31 @@ impl SettingsForm {
         self.saved = settings;
     }
 
-    fn fill(&self, settings: &AppSettings, window: &mut Window, cx: &mut App) {
+    fn fill(&mut self, settings: &AppSettings, window: &mut Window, cx: &mut App) {
         self.fill_group(SettingsGroup::Inventory, settings, window, cx);
         self.fill_group(SettingsGroup::PriceBook, settings, window, cx);
         self.fill_group(SettingsGroup::Quotations, settings, window, cx);
     }
 
     fn fill_group(
-        &self,
+        &mut self,
         group: SettingsGroup,
         settings: &AppSettings,
         window: &mut Window,
         cx: &mut App,
     ) {
         match group {
-            SettingsGroup::Inventory => set(
-                &self.low_stock,
-                settings.inventory_low_stock_threshold.clone(),
-                window,
-                cx,
-            ),
+            SettingsGroup::Inventory => {
+                self.sku_auto = settings.sku_auto();
+                for (input, text) in [
+                    (&self.low_stock, &settings.inventory_low_stock_threshold),
+                    (&self.default_unit, &settings.inventory_default_unit),
+                    (&self.sku_fields, &settings.inventory_sku_fields),
+                    (&self.sku_separator, &settings.inventory_sku_separator),
+                ] {
+                    set(input, text.clone(), window, cx);
+                }
+            }
             SettingsGroup::PriceBook => {
                 set(
                     &self.currency,
@@ -128,7 +144,7 @@ impl SettingsForm {
     }
 
     /// Puts the built-in defaults of `page` into its inputs. Nothing is saved until Save.
-    pub fn restore_defaults(&self, page: SettingsPage, window: &mut Window, cx: &mut App) {
+    pub fn restore_defaults(&mut self, page: SettingsPage, window: &mut Window, cx: &mut App) {
         let Some(group) = page.group() else {
             return;
         };
@@ -161,6 +177,11 @@ impl SettingsForm {
             .is_some_and(|group| !self.current(cx).group_eq(group, &AppSettings::default()))
     }
 
+    /// The defaults as last saved.
+    pub fn saved(&self) -> &AppSettings {
+        &self.saved
+    }
+
     pub fn default_markup(&self) -> String {
         non_empty(self.saved.pricebook_default_margin.clone(), "30")
     }
@@ -186,6 +207,10 @@ impl SettingsForm {
     fn current(&self, cx: &App) -> AppSettings {
         AppSettings {
             inventory_low_stock_threshold: value(&self.low_stock, cx),
+            inventory_default_unit: value(&self.default_unit, cx),
+            inventory_sku_auto: self.sku_auto.to_string(),
+            inventory_sku_fields: value(&self.sku_fields, cx),
+            inventory_sku_separator: value(&self.sku_separator, cx),
             pricebook_currency: value(&self.currency, cx),
             pricebook_usd_to_jmd_rate: value(&self.rate, cx),
             pricebook_default_margin: value(&self.margin, cx),
@@ -204,6 +229,19 @@ impl SettingsForm {
             .map_err(|err| err.to_string())?;
         Ok(settings)
     }
+}
+
+/// Every installed font, after the system's own.
+fn font_choices(cx: &App) -> Vec<Choice<String>> {
+    std::iter::once(Choice::new(String::new(), "System default"))
+        .chain(
+            cx.text_system()
+                .all_font_names()
+                .into_iter()
+                .filter(|name| !name.starts_with('.'))
+                .map(|name| Choice::new(name.clone(), name)),
+        )
+        .collect()
 }
 
 fn non_empty(text: String, fallback: &str) -> String {

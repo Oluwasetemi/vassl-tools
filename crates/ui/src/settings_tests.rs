@@ -30,7 +30,7 @@ impl<'a> Screen<'a> {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_component::init(cx);
-            cx.bind_keys(actions::key_bindings());
+            cx.bind_keys(actions::default_key_bindings());
         });
         let dir = std::env::temp_dir().join(format!("vassl-ui-{name}-{}", std::process::id()));
         let path = dir.join("vassl.db");
@@ -112,6 +112,10 @@ impl<'a> Screen<'a> {
         self.settle();
     }
 
+    fn section(&mut self) -> Section {
+        self.cx.read(|cx| self.view.read(cx).state.selected_section)
+    }
+
     fn page(&mut self) -> SettingsPage {
         self.cx.read(|cx| self.view.read(cx).settings_form.page)
     }
@@ -183,4 +187,78 @@ fn enter_opens_the_match_and_clears_the_search(cx: &mut TestAppContext) {
         let search = &screen.view.read(cx).settings_form.search;
         assert_eq!(search.read(cx).value(), "");
     });
+}
+
+#[gpui::test]
+fn a_recorded_shortcut_replaces_the_default_and_the_arrows_move_the_selection(
+    cx: &mut TestAppContext,
+) {
+    let mut screen = Screen::open("shortcuts", SettingsPage::Shortcuts, cx);
+    let inventory = actions::SHORTCUTS
+        .iter()
+        .position(|shortcut| shortcut.label == "Inventory")
+        .unwrap();
+    screen.cx.update(|_, cx| {
+        screen
+            .view
+            .update(cx, |view, cx| view.record_shortcut(inventory, cx));
+    });
+    screen.cx.simulate_keystrokes("secondary-9");
+    screen.settle();
+    screen.cx.update(|window, cx| {
+        screen.view.update(cx, |view, cx| {
+            assert!(view.recording.is_none());
+            view.open_section(Section::Home, window, cx);
+            view.focus_handle.focus(window, cx);
+        });
+    });
+    screen.settle();
+
+    // The old key no longer works; the new one does.
+    screen.cx.simulate_keystrokes("secondary-1");
+    screen.settle();
+    assert_eq!(screen.section(), Section::Home);
+    screen.cx.simulate_keystrokes("secondary-9");
+    screen.settle();
+    assert_eq!(screen.section(), Section::Inventory);
+
+    futures_executor::block_on(screen.db.submit(|conn| {
+        for sku in ["A-1", "B-2"] {
+            vassl_tools_data::create_product(
+                conn,
+                vassl_tools_core::NewProduct {
+                    sku: sku.into(),
+                    name: sku.into(),
+                    category: None,
+                    unit: "pcs".into(),
+                    min_stock_level: 0.0,
+                    description: None,
+                    notes: None,
+                    preferred_supplier_id: None,
+                    model_number: None,
+                    part_number: None,
+                    duty_percent: 0.0,
+                    end_of_life: false,
+                    replacement: None,
+                },
+            )?;
+        }
+        Ok(())
+    }))
+    .expect("products");
+    screen.cx.update(|window, cx| {
+        screen
+            .view
+            .update(cx, |view, cx| view.load_workspace(window, cx));
+    });
+    screen.settle();
+    let selected =
+        |screen: &mut Screen<'_>| screen.cx.read(|cx| screen.view.read(cx).selection.product);
+    let first = selected(&mut screen);
+    screen.cx.simulate_keystrokes("down");
+    screen.settle();
+    assert_ne!(selected(&mut screen), first);
+    screen.cx.simulate_keystrokes("up");
+    screen.settle();
+    assert_eq!(selected(&mut screen), first);
 }

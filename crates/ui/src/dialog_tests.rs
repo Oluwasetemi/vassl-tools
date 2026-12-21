@@ -137,7 +137,7 @@ impl<'a> Screen<'a> {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_component::init(cx);
-            cx.bind_keys(actions::key_bindings());
+            cx.bind_keys(actions::default_key_bindings());
         });
         let dir = std::env::temp_dir().join(format!("vassl-ui-{name}-{}", std::process::id()));
         let path = dir.join("vassl.db");

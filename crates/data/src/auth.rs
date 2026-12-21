@@ -133,7 +133,21 @@ fn sign_in_at(
     failures.clear(&key);
     drop(failures);
     session::start(conn, id)?;
+    log_audit(conn, "users", id, "sign_in", None::<&AuthUser>, None)?;
     Ok(Some(get_user_unchecked(conn, id)?))
+}
+
+/// Records the sign-out in the audit log, then ends the session. A session that already ended
+/// is left alone.
+///
+/// # Errors
+///
+/// Fails when the database cannot be read or written.
+pub fn sign_out(conn: &Connection) -> Result<()> {
+    if let Some(user) = session::current_user(conn)? {
+        log_audit(conn, "users", user.id, "sign_out", None::<&AuthUser>, None)?;
+    }
+    session::sign_out(conn)
 }
 
 /// The active account named `username`: the exact spelling first, then ignoring case if only

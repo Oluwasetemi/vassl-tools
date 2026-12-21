@@ -55,6 +55,8 @@ impl AuditEntry {
             "deactivate" => "Deactivated".into(),
             "reactivate" => "Reactivated".into(),
             "import" => "Imported".into(),
+            "sign_in" => "Signed in".into(),
+            "sign_out" => "Signed out".into(),
             other => sentence_case(&other.replace('_', " ")),
         }
     }

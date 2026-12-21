@@ -9,6 +9,50 @@ use vassl_tools_core::Permission;
 
 use crate::session;
 
+/// When a backup was last saved, as RFC 3339.
+const LAST_BACKUP: &str = "backup.last_at";
+
+/// When a backup was last saved from this database, if ever.
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, or the database cannot be read.
+pub fn last_backup_at(conn: &Connection) -> Result<Option<String>> {
+    session::require(conn, &[])?;
+    crate::get_setting(conn, LAST_BACKUP)
+}
+
+/// Stages an empty database to replace the current one at the next start, which returns the app
+/// to first-run setup. The current data is kept beside it, as with a restore, and the license key
+/// is carried over. Requires administrator rights.
+///
+/// # Errors
+///
+/// Fails when the signed-in user is not an administrator, or the empty database cannot be made.
+pub fn stage_reset(conn: &Connection, db_path: &Path) -> Result<()> {
+    session::require(conn, &[Permission::Admin])?;
+    let tmp = with_suffix(db_path, ".restore.tmp");
+    let _ = remove_sqlite_files(&tmp);
+    let prepare = (|| -> Result<()> {
+        let fresh = Connection::open(&tmp)
+            .with_context(|| format!("Could not prepare the reset at {}", tmp.display()))?;
+        crate::migrate(&fresh)?;
+        // Without this the empty database would import the old app's data all over again.
+        crate::set_setting(&fresh, crate::legacy::IMPORT_MARKER, "reset")?;
+        if let Some(key) = crate::get_setting(conn, "license.key")? {
+            crate::set_setting(&fresh, "license.key", &key)?;
+        }
+        drop(fresh);
+        validate_staged_file(&tmp)?;
+        let staged = staged_restore_path(db_path);
+        replace_file(&tmp, &staged).with_context(|| format!("Could not stage {}", staged.display()))
+    })();
+    if prepare.is_err() {
+        let _ = remove_sqlite_files(&tmp);
+    }
+    prepare
+}
+
 /// Writes a consistent, compacted copy of the open database to `dest`. Requires administrator
 /// rights, because the copy holds everything, password hashes included.
 ///
@@ -46,6 +90,7 @@ pub fn backup_database(conn: &Connection, dest: &Path) -> Result<()> {
         let _ = remove_sqlite_files(&tmp);
         return Err(err).with_context(|| format!("Could not save backup to {}", dest.display()));
     }
+    crate::set_setting(conn, LAST_BACKUP, &chrono::Utc::now().to_rfc3339())?;
     Ok(())
 }
 
@@ -496,6 +541,38 @@ mod tests {
         create_project, create_quotation, delete_quotation, open_connection, sign_in, test_support,
     };
     use vassl_tools_core::{NewProject, NewQuotation, QuotationStatus};
+
+    #[test]
+    fn a_reset_empties_the_data_keeps_the_old_file_and_the_license() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("vassl.db");
+        let live = open_connection(&db_path).unwrap();
+        crate::create_first_admin(&live, "admin", "secret123").unwrap();
+        test_support::product(&live, "CAM-1");
+        crate::save_license_key(&live, "VASSL-AAAAA-BBBBB-CCCCC-DDDDD").unwrap();
+        stage_reset(&live, &db_path).unwrap();
+        drop(live);
+
+        let kept = apply_staged_restore(&db_path).unwrap().unwrap();
+        let old = open_connection(&kept).unwrap();
+        assert_eq!(first_sku(&old), "CAM-1");
+        let fresh = open_connection(&db_path).unwrap();
+        assert_eq!(crate::user_count(&fresh).unwrap(), 0);
+        let key = crate::get_setting(&fresh, "license.key").unwrap();
+        assert_eq!(key.as_deref(), Some("VASSL-AAAAA-BBBBB-CCCCC-DDDDD"));
+        // The marker stops the old app's data being imported into the empty database.
+        let marker = crate::get_setting(&fresh, crate::legacy::IMPORT_MARKER).unwrap();
+        assert!(marker.is_some());
+    }
+
+    #[test]
+    fn a_backup_records_when_it_was_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = test_support::signed_in_conn();
+        assert_eq!(last_backup_at(&conn).unwrap(), None);
+        backup_database(&conn, &dir.path().join("backup.sqlite")).unwrap();
+        assert!(last_backup_at(&conn).unwrap().is_some());
+    }
 
     #[test]
     fn backup_then_restore_round_trips() {

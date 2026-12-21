@@ -150,7 +150,7 @@ impl RootView {
             .empty(move |_, _, _| {
                 div()
                     .p(px(14.))
-                    .text_size(px(13.))
+                    .text_size(crate::text_size(13.))
                     .text_color(theme.muted_strong)
                     .child(if blank {
                         "Type a name, SKU, client, email or quotation number."
@@ -218,7 +218,7 @@ fn search_item(theme: &Theme, hit: SearchHit) -> CommandItem {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(13.))
+                    .text_size(crate::text_size(13.))
                     .text_color(theme.bright_white)
                     .child(label.clone()),
             )
@@ -227,7 +227,7 @@ fn search_item(theme: &Theme, hit: SearchHit) -> CommandItem {
                     .flex_none()
                     .max_w(px(220.))
                     .truncate()
-                    .text_size(px(12.))
+                    .text_size(crate::text_size(12.))
                     .text_color(theme.muted)
                     .child(detail.clone()),
             )

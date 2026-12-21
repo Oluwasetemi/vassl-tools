@@ -27,7 +27,7 @@ pub use quotation::{
 pub use search::{search, SearchHit, SearchSources, SearchTarget, MAX_SEARCH_HITS};
 pub use settings::{
     AppSettings, SettingsGroup, DEFAULT_EXCHANGE_RATE_JMD, DEFAULT_GCT_PERCENT,
-    DEFAULT_VALIDITY_DAYS,
+    DEFAULT_VALIDITY_DAYS, SKU_FIELDS,
 };
 pub use supplier::{NewSupplier, Supplier};
 pub use validate::{is_iso_date, InputError, Validate};

@@ -10,7 +10,7 @@ use vassl_tools_core::{
     StockEntry, StockLevel, Supplier,
 };
 use vassl_tools_data::{
-    latest_audit, list_audit, list_price_entries, list_products, list_projects,
+    last_backup_at, latest_audit, list_audit, list_price_entries, list_products, list_projects,
     list_quotation_items, list_quotations, list_stock_entries_for_product, list_suppliers,
     list_users, load_app_settings, stock_on_hand, AuditPage,
 };
@@ -35,6 +35,8 @@ pub(crate) struct Workspace {
     pub on_hand: HashMap<i64, f64>,
     /// The workspace's minimum for products that set none; 0 until settings are read.
     pub low_stock_threshold: f64,
+    /// When a backup was last saved, as RFC 3339.
+    pub last_backup: Option<String>,
     pub price_entries: Collection<PriceEntry>,
     pub quotations: Collection<Quotation>,
     pub projects: Collection<Project>,
@@ -415,9 +417,10 @@ impl RootView {
         self.run_db(
             window,
             cx,
-            |conn| load_app_settings(conn),
+            |conn| Ok((load_app_settings(conn)?, last_backup_at(conn)?)),
             |this, result, window, cx| match result {
-                Ok(settings) => {
+                Ok((settings, last_backup)) => {
+                    this.data.last_backup = last_backup;
                     this.data.low_stock_threshold = settings.low_stock_threshold();
                     this.settings_form.apply(settings, window, cx);
                 }

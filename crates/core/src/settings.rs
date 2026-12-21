@@ -9,6 +9,13 @@ use crate::InputError;
 pub struct AppSettings {
     /// Minimum stock for products that set none of their own; 0 or blank means no minimum.
     pub inventory_low_stock_threshold: String,
+    /// Unit given to new products; blank means "pcs".
+    pub inventory_default_unit: String,
+    /// "true" makes a blank SKU out of the product's fields; see [`AppSettings::sku_for`].
+    pub inventory_sku_auto: String,
+    /// Comma-separated product fields joined into a SKU, from [`SKU_FIELDS`].
+    pub inventory_sku_fields: String,
+    pub inventory_sku_separator: String,
     pub pricebook_currency: String,
     pub pricebook_usd_to_jmd_rate: String,
     pub pricebook_default_margin: String,
@@ -30,6 +37,10 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             inventory_low_stock_threshold: "0".into(),
+            inventory_default_unit: "pcs".into(),
+            inventory_sku_auto: "false".into(),
+            inventory_sku_fields: "model_number,part_number".into(),
+            inventory_sku_separator: "-".into(),
             pricebook_currency: "USD".into(),
             pricebook_usd_to_jmd_rate: format!("{DEFAULT_EXCHANGE_RATE_JMD:.2}"),
             pricebook_default_margin: "30".into(),
@@ -40,6 +51,9 @@ impl Default for AppSettings {
         }
     }
 }
+
+/// Product fields a SKU can be made from.
+pub const SKU_FIELDS: [&str; 4] = ["name", "category", "model_number", "part_number"];
 
 /// The Settings pages that edit shared defaults. Each saves only its own fields, so a half-typed
 /// value on one page never blocks, or slips in with, a save on another.
@@ -57,6 +71,44 @@ impl AppSettings {
         parse_number(&self.inventory_low_stock_threshold)
             .filter(|level| *level > 0.0)
             .unwrap_or(0.0)
+    }
+
+    /// The unit new products start with.
+    #[must_use]
+    pub fn default_unit(&self) -> String {
+        match self.inventory_default_unit.trim() {
+            "" => "pcs".into(),
+            unit => unit.into(),
+        }
+    }
+
+    /// Whether a blank SKU follows the saved format.
+    #[must_use]
+    pub fn sku_auto(&self) -> bool {
+        self.inventory_sku_auto.trim() == "true"
+    }
+
+    /// The SKU the saved format makes from a product's fields, or `None` when the format is off
+    /// or every field it names is blank.
+    #[must_use]
+    pub fn sku_for(&self, name: &str, category: &str, model: &str, part: &str) -> Option<String> {
+        if !self.sku_auto() {
+            return None;
+        }
+        let parts: Vec<&str> = self
+            .inventory_sku_fields
+            .split(',')
+            .filter_map(|field| match field.trim() {
+                "name" => Some(name),
+                "category" => Some(category),
+                "model_number" => Some(model),
+                "part_number" => Some(part),
+                _ => None,
+            })
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .collect();
+        (!parts.is_empty()).then(|| parts.join(self.inventory_sku_separator.trim()))
     }
 
     /// The saved exchange rate, or [`DEFAULT_EXCHANGE_RATE_JMD`] if it is not a positive number.
@@ -93,6 +145,10 @@ impl AppSettings {
         match group {
             SettingsGroup::Inventory => {
                 merged.inventory_low_stock_threshold = from.inventory_low_stock_threshold.clone();
+                merged.inventory_default_unit = from.inventory_default_unit.clone();
+                merged.inventory_sku_auto = from.inventory_sku_auto.clone();
+                merged.inventory_sku_fields = from.inventory_sku_fields.clone();
+                merged.inventory_sku_separator = from.inventory_sku_separator.clone();
             }
             SettingsGroup::PriceBook => {
                 merged.pricebook_currency = from.pricebook_currency.clone();
@@ -135,6 +191,12 @@ impl AppSettings {
         let threshold = self.inventory_low_stock_threshold.trim();
         if !threshold.is_empty() && !number(threshold).is_some_and(|level| level >= 0.0) {
             return Err(InputError("The low stock level must be 0 or more."));
+        }
+        let fields = self.inventory_sku_fields.split(',').map(str::trim);
+        if self.sku_auto() && !fields.clone().all(|field| SKU_FIELDS.contains(&field)) {
+            return Err(InputError(
+                "SKU fields are name, category, model_number and part_number, separated by commas.",
+            ));
         }
         if self.pricebook_currency.trim().is_empty() {
             return Err(InputError("Enter a currency."));
@@ -214,6 +276,27 @@ mod tests {
         assert_eq!(with("").validate(), Ok(()));
         assert!(with("-2").validate().is_err());
         assert!(with("lots").validate().is_err());
+    }
+
+    #[test]
+    fn a_sku_format_joins_the_filled_fields_only_when_on() {
+        let mut settings = AppSettings::default();
+        assert_eq!(settings.sku_for("Dome", "", "M1", "P9"), None);
+        settings.inventory_sku_auto = "true".into();
+        assert_eq!(
+            settings.sku_for("Dome", "", "M1", "P9"),
+            Some("M1-P9".into())
+        );
+        assert_eq!(settings.sku_for("Dome", "", "", "P9"), Some("P9".into()));
+        assert_eq!(settings.sku_for("Dome", "", "", ""), None);
+        settings.inventory_sku_fields = "category, name".into();
+        settings.inventory_sku_separator = "/".into();
+        assert_eq!(
+            settings.sku_for("Dome", "CCTV", "", ""),
+            Some("CCTV/Dome".into())
+        );
+        settings.inventory_sku_fields = "colour".into();
+        assert!(settings.validate().is_err());
     }
 
     #[test]

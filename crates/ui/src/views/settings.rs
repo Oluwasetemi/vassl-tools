@@ -9,6 +9,8 @@ use gpui_component::{
     input::Input,
     kbd::Kbd,
     scroll::ScrollableElement as _,
+    select::Select,
+    switch::Switch,
     v_flex, Disableable as _, Icon, IconName, Sizable as _,
 };
 
@@ -17,9 +19,11 @@ use vassl_tools_core::{license::mask_key, AccountStatus};
 use super::ViewCtx;
 use crate::{
     actions::SHORTCUTS,
+    appearance::{self, Appearance},
     forms::{error_tag, grants_summary, user_role},
     license_view::LicenseStatus,
     settings_pages::{shown_page, visible_nav, Control, SettingsPage},
+    shortcuts,
     theme::Theme,
     updates::{UpdateAction, UpdateStatus},
     RootView,
@@ -31,7 +35,10 @@ fn page_icon(page: SettingsPage) -> IconName {
         SettingsPage::Inventory => IconName::Inbox,
         SettingsPage::PriceBook => IconName::BookOpen,
         SettingsPage::Quotations => IconName::FileText,
+        SettingsPage::Appearance => IconName::Sun,
         SettingsPage::Shortcuts => IconName::SquareTerminal,
+        SettingsPage::Help => IconName::BookOpen,
+        SettingsPage::WhatsNew => IconName::Star,
         SettingsPage::License => IconName::CircleCheck,
         SettingsPage::About => IconName::Info,
         SettingsPage::Users => IconName::User,
@@ -68,7 +75,7 @@ pub(super) fn render(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement 
                             .when(shown.is_none(), |this| {
                                 this.child(
                                     div()
-                                        .text_size(px(14.))
+                                        .text_size(crate::text_size(14.))
                                         .text_color(v.theme.muted)
                                         .child("No settings match your search."),
                                 )
@@ -114,7 +121,7 @@ fn nav(
             this.child(
                 div()
                     .px(px(10.))
-                    .text_size(px(13.))
+                    .text_size(crate::text_size(13.))
                     .text_color(theme.muted)
                     .child("No settings match."),
             )
@@ -128,7 +135,7 @@ fn nav(
                             .pt(px(14.))
                             .pb(px(4.))
                             .px(px(10.))
-                            .text_size(px(12.))
+                            .text_size(crate::text_size(12.))
                             .text_color(theme.muted)
                             .child(heading),
                     )
@@ -143,7 +150,7 @@ fn nav(
                         .py(px(8.))
                         .rounded(px(10.))
                         .cursor_pointer()
-                        .text_size(px(14.))
+                        .text_size(crate::text_size(14.))
                         .when(active, |this| {
                             this.bg(theme.selected).text_color(theme.bright_white)
                         })
@@ -178,14 +185,19 @@ fn header(v: &ViewCtx<'_>, page: SettingsPage, cx: &mut Context<RootView>) -> im
         .border_color(theme.border)
         .child(
             div()
-                .text_size(px(16.))
+                .text_size(crate::text_size(16.))
                 .text_color(theme.muted_strong)
                 .child("Settings"),
         )
-        .child(div().text_size(px(16.)).text_color(theme.muted).child("/"))
         .child(
             div()
-                .text_size(px(16.))
+                .text_size(crate::text_size(16.))
+                .text_color(theme.muted)
+                .child("/"),
+        )
+        .child(
+            div()
+                .text_size(crate::text_size(16.))
                 .text_color(theme.bright_white)
                 .child(page.label()),
         )
@@ -193,7 +205,7 @@ fn header(v: &ViewCtx<'_>, page: SettingsPage, cx: &mut Context<RootView>) -> im
         .when(page.edits_defaults() && !v.user.is_admin, |this| {
             this.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(crate::text_size(12.))
                     .text_color(theme.muted_strong)
                     .child("Only administrators can change these defaults."),
             )
@@ -254,7 +266,7 @@ fn page_body(
                 .gap_3()
                 .child(
                     div()
-                        .text_size(px(18.))
+                        .text_size(crate::text_size(18.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.bright_white)
                         .child(section.heading),
@@ -266,48 +278,65 @@ fn page_body(
                         .border_color(theme.border)
                         .bg(theme.surface)
                         .overflow_hidden()
-                        .children(expand_rows(v, section.rows).into_iter().enumerate().map(
-                            |(index, row)| {
-                                h_flex()
-                                    .gap_6()
-                                    .items_center()
-                                    .justify_between()
-                                    .px(px(20.))
-                                    .py(px(16.))
-                                    .when(index > 0, |this| {
-                                        this.border_t_1().border_color(theme.border)
-                                    })
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .gap_1()
-                                            .child(
-                                                div()
-                                                    .text_size(px(14.))
-                                                    .text_color(theme.bright_white)
-                                                    .child(row.title.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.))
-                                                    .text_color(theme.muted_strong)
-                                                    .child(row.description.clone()),
-                                            ),
-                                    )
-                                    .child(div().flex_none().child(match row.action {
-                                        RowAction::Control(kind) => control(v, kind, cx),
-                                        RowAction::EditUser(id) => {
-                                            edit_user_button(id, v.overlay_open, cx)
-                                        }
-                                        RowAction::Nothing => div().into_any_element(),
-                                    }))
-                            },
-                        )),
+                        .when_some(document(&section.rows), |this, document| {
+                            this.p(px(20.)).child(crate::help::render(theme, document))
+                        })
+                        .children(
+                            expand_rows(v, section.rows)
+                                .into_iter()
+                                .filter(|row| {
+                                    !matches!(row.action, RowAction::Control(Control::Document(_)))
+                                })
+                                .enumerate()
+                                .map(|(index, row)| {
+                                    h_flex()
+                                        .gap_6()
+                                        .items_center()
+                                        .justify_between()
+                                        .px(px(20.))
+                                        .py(px(16.))
+                                        .when(index > 0, |this| {
+                                            this.border_t_1().border_color(theme.border)
+                                        })
+                                        .child(
+                                            v_flex()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .text_size(crate::text_size(14.))
+                                                        .text_color(theme.bright_white)
+                                                        .child(row.title.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(crate::text_size(13.))
+                                                        .text_color(theme.muted_strong)
+                                                        .child(row.description.clone()),
+                                                ),
+                                        )
+                                        .child(div().flex_none().child(match row.action {
+                                            RowAction::Control(kind) => control(v, kind, cx),
+                                            RowAction::EditUser(id) => {
+                                                edit_user_button(id, v.overlay_open, cx)
+                                            }
+                                            RowAction::Nothing => div().into_any_element(),
+                                        }))
+                                }),
+                        ),
                 )
                 .into_any_element()
         })
         .collect()
+}
+
+/// The document a section holds, if it is one.
+fn document(rows: &[crate::settings_pages::Row]) -> Option<crate::help::Document> {
+    rows.iter().find_map(|row| match row.control {
+        Control::Document(document) => Some(document),
+        _ => None,
+    })
 }
 
 /// A row ready to draw: the static rows, with [`Control::Users`] expanded to one per account.
@@ -384,7 +413,7 @@ fn value_text(theme: &Theme, text: impl Into<SharedString>) -> AnyElement {
     div()
         .max_w(px(320.))
         .truncate()
-        .text_size(px(13.))
+        .text_size(crate::text_size(13.))
         .text_color(theme.foreground)
         .child(text.into())
         .into_any_element()
@@ -424,6 +453,47 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
             .on_click(cx.listener(|this, _, window, cx| this.sign_out(window, cx)))
             .into_any_element(),
         Control::LowStock => field(&form.low_stock, 120., read_only),
+        Control::DefaultUnit => field(&form.default_unit, 120., read_only),
+        Control::SkuAuto => Switch::new("settings-sku-auto")
+            .checked(form.sku_auto)
+            .disabled(read_only)
+            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                this.settings_form.sku_auto = *checked;
+                cx.notify();
+            }))
+            .into_any_element(),
+        Control::SkuFields => field(&form.sku_fields, 280., read_only),
+        Control::SkuSeparator => field(&form.sku_separator, 80., read_only),
+        Control::Theme => theme_control(v, cx),
+        Control::Font => div()
+            .w(px(280.))
+            .child(Select::new(&form.font).placeholder("System default"))
+            .into_any_element(),
+        Control::TextSize => text_size_control(v, cx),
+        // Drawn by `page_body` across the whole card.
+        Control::Document(_) => div().into_any_element(),
+        Control::LastBackup => value_text(
+            theme,
+            v.data
+                .last_backup
+                .as_deref()
+                .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+                .map_or_else(
+                    || "Never".to_owned(),
+                    |at| {
+                        at.with_timezone(&chrono::Local)
+                            .format("%Y-%m-%d %H:%M")
+                            .to_string()
+                    },
+                ),
+        ),
+        Control::Reset => Button::new("settings-reset")
+            .danger()
+            .small()
+            .tab_stop(!v.overlay_open)
+            .label("Reset…")
+            .on_click(cx.listener(|this, _, _, cx| this.choose_reset(cx)))
+            .into_any_element(),
         Control::Currency => field(&form.currency, 120., read_only),
         Control::ExchangeRate => field(&form.rate, 120., read_only),
         Control::Markup => field(&form.margin, 120., read_only),
@@ -431,13 +501,7 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
         Control::Gct => field(&form.tax_rate, 120., read_only),
         Control::ValidityDays => field(&form.validity_days, 120., read_only),
         Control::NotesTemplate => field(&form.notes_template, 280., read_only),
-        Control::Shortcut(index) => {
-            let keys = SHORTCUTS[index].keys;
-            match Keystroke::parse(keys) {
-                Ok(stroke) => Kbd::new(stroke).into_any_element(),
-                Err(_) => value_text(theme, keys),
-            }
-        }
+        Control::Shortcut(index) => shortcut_control(v, index, cx),
         Control::AddUser => Button::new("settings-add-user")
             .primary()
             .small()
@@ -536,6 +600,91 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
             .on_click(cx.listener(|this, _, window, cx| this.import_spreadsheet(window, cx)))
             .into_any_element(),
     }
+}
+
+fn theme_control(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement {
+    let light = Appearance::from_preferences(v.preferences).light;
+    h_flex()
+        .gap_2()
+        .children([("Dark", false), ("Light", true)].map(|(label, value)| {
+            let button = Button::new(label)
+                .small()
+                .tab_stop(!v.overlay_open)
+                .label(label);
+            let button = if value == light {
+                button.primary()
+            } else {
+                button.outline()
+            };
+            button.on_click(cx.listener(move |this, _, window, cx| {
+                let saved = if value { "light" } else { "dark" };
+                this.set_preference(appearance::THEME.into(), Some(saved.into()), window, cx);
+            }))
+        }))
+        .into_any_element()
+}
+
+fn text_size_control(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement {
+    let percent = Appearance::from_preferences(v.preferences).percent();
+    let step = |id: &'static str, label: &'static str, by: f32, cx: &mut Context<RootView>| {
+        Button::new(id)
+            .outline()
+            .small()
+            .tab_stop(!v.overlay_open)
+            .label(label)
+            .on_click(cx.listener(move |this, _, window, cx| this.zoom(by, window, cx)))
+    };
+    h_flex()
+        .gap_2()
+        .items_center()
+        .child(step("settings-smaller", "Smaller", -1.0, cx))
+        .child(value_text(v.theme, format!("{percent}%")))
+        .child(step("settings-larger", "Larger", 1.0, cx))
+        .into_any_element()
+}
+
+fn shortcut_control(v: &ViewCtx<'_>, index: usize, cx: &mut Context<RootView>) -> AnyElement {
+    let shortcut = &SHORTCUTS[index];
+    let keys = shortcuts::effective(v.preferences)
+        .into_iter()
+        .nth(index)
+        .unwrap_or_else(|| shortcut.keys.to_owned());
+    let recording = v.recording == Some(index);
+    let changed = keys != shortcut.keys;
+    h_flex()
+        .gap_3()
+        .items_center()
+        .child(if recording {
+            value_text(v.theme, "Press the new keys, or Esc")
+        } else {
+            match Keystroke::parse(&keys) {
+                Ok(stroke) => Kbd::new(stroke).into_any_element(),
+                Err(_) => value_text(v.theme, keys),
+            }
+        })
+        .when(shortcut.can_change() && !recording, |row| {
+            row.child(
+                Button::new(SharedString::from(format!("shortcut-change-{index}")))
+                    .outline()
+                    .small()
+                    .tab_stop(!v.overlay_open)
+                    .label("Change")
+                    .on_click(cx.listener(move |this, _, _, cx| this.record_shortcut(index, cx))),
+            )
+        })
+        .when(changed && !recording, |row| {
+            row.child(
+                Button::new(SharedString::from(format!("shortcut-reset-{index}")))
+                    .ghost()
+                    .small()
+                    .tab_stop(!v.overlay_open)
+                    .label("Reset")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.reset_shortcut(index, window, cx)
+                    })),
+            )
+        })
+        .into_any_element()
 }
 
 /// The update status, with the button for the next step when there is one.

@@ -4,7 +4,7 @@ use super::{
     empty_state, money, project_status_tag, quotation_status_tag, section_icon, stock_level_tag,
     ViewCtx,
 };
-use crate::{app::Section, forms::quantity_text, forms::StockDirection, theme::Theme, RootView};
+use crate::{app::Section, forms::quantity_text, forms::StockDirection, row_actions, RootView};
 use gpui::{div, prelude::*, px, AnyElement, Context, SharedString, Window};
 use gpui_component::{
     button::{Button, ButtonVariants},
@@ -22,9 +22,13 @@ pub(super) fn toolbar(
     cx: &mut Context<RootView>,
 ) -> Option<AnyElement> {
     match section {
+        Section::Pricebook => Some(filter_box(v.pricebook_filter_input).into_any_element()),
         Section::Inventory => Some(
             h_flex()
                 .gap_2()
+                .flex_wrap()
+                .justify_end()
+                .child(filter_box(v.inventory_filter_input))
                 .when(crate::data_tools::can_import(v.user), |this| {
                     this.child(
                         Button::new("import-spreadsheet")
@@ -115,6 +119,22 @@ pub(super) fn toolbar(
     }
 }
 
+fn filter_box(input: &gpui::Entity<gpui_component::input::InputState>) -> impl IntoElement {
+    div()
+        .w(px(220.))
+        .child(Input::new(input).prefix(IconName::Search))
+}
+
+/// Whether `filter` is blank or part of any of `fields`, ignoring case.
+fn matches_filter<'a>(filter: &str, fields: impl IntoIterator<Item = Option<&'a str>>) -> bool {
+    let filter = filter.trim().to_lowercase();
+    filter.is_empty()
+        || fields
+            .into_iter()
+            .flatten()
+            .any(|field| field.to_lowercase().contains(&filter))
+}
+
 pub(super) fn section_table(
     v: &ViewCtx<'_>,
     section: Section,
@@ -158,7 +178,8 @@ pub(super) fn section_table(
     if table.rows.is_empty() {
         return empty_table(v, section, cx);
     }
-    record_table(v.theme, section, table, limit, v.overlay_open, cx)
+    *v.row_ids.borrow_mut() = table.rows.iter().take(limit).map(|row| row.id).collect();
+    record_table(v, section, table, limit, cx)
 }
 
 /// Rows a table draws at first, and how many more each "Show more" adds. Drawing every row of a
@@ -173,6 +194,13 @@ pub(crate) fn visible_rows(total: usize, limit: usize) -> (usize, usize) {
 
 fn empty_table(v: &ViewCtx<'_>, section: Section, cx: &mut Context<RootView>) -> AnyElement {
     let (title, description) = match section {
+        Section::Inventory if !v.inventory_filter.trim().is_empty() => (
+            "No matching products",
+            "Try a name, SKU, category, model or part number.",
+        ),
+        Section::Pricebook if !v.pricebook_filter.trim().is_empty() => {
+            ("No matching prices", "Try a product name or SKU.")
+        }
         Section::Inventory => (
             "No products yet",
             "Add products to track stock, prices and quotation lines.",
@@ -207,9 +235,13 @@ fn empty_table(v: &ViewCtx<'_>, section: Section, cx: &mut Context<RootView>) ->
         ),
     };
     let state = empty_state(section_icon(section), title, description);
-    if section == Section::AuditLog
-        || (section == Section::Suppliers && !v.supplier_filter.trim().is_empty())
-    {
+    let filtered_out = match section {
+        Section::Inventory => !v.inventory_filter.trim().is_empty(),
+        Section::Pricebook => !v.pricebook_filter.trim().is_empty(),
+        Section::Suppliers => !v.supplier_filter.trim().is_empty(),
+        _ => false,
+    };
+    if section == Section::AuditLog || filtered_out {
         return state.into_any_element();
     }
     state
@@ -250,13 +282,15 @@ pub(super) struct RecordRow {
 }
 
 fn record_table(
-    theme: &Theme,
+    v: &ViewCtx<'_>,
     section: Section,
     mut table: RecordTable,
     limit: usize,
-    overlay_open: bool,
     cx: &mut Context<RootView>,
 ) -> AnyElement {
+    let (theme, overlay_open) = (v.theme, v.overlay_open);
+    let actions = row_actions::actions_for(section, v.user);
+    let view = cx.entity();
     let (shown, mut hidden) = visible_rows(table.rows.len(), limit);
     table.rows.truncate(shown);
     if let Some(total) = table.total {
@@ -290,6 +324,9 @@ fn record_table(
                 theme.main_bg
             };
             let id = row.id;
+            let menu = |cell: usize, content: AnyElement| {
+                row_actions::with_menu(content, view.clone(), section, id, cell, actions.clone())
+            };
             let button = Button::new(SharedString::from(format!("select-{section:?}-{id}")))
                 .small()
                 .tab_stop(!overlay_open)
@@ -305,7 +342,8 @@ fn record_table(
                         .col_span(2)
                         .bg(background)
                         .overflow_hidden()
-                        .child(
+                        .child(menu(
+                            0,
                             v_flex()
                                 .w_full()
                                 .min_w_0()
@@ -318,20 +356,29 @@ fn record_table(
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(12.))
+                                        .text_size(crate::text_size(12.))
                                         .text_color(theme.muted_strong)
                                         .truncate()
                                         .child(row.subtitle),
-                                ),
-                        ),
+                                )
+                                .into_any_element(),
+                        )),
                 )
                 .child(
                     TableCell::new()
                         .bg(background)
                         .overflow_hidden()
-                        .child(div().w_full().min_w_0().truncate().child(row.value)),
+                        .child(menu(
+                            1,
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .truncate()
+                                .child(row.value)
+                                .into_any_element(),
+                        )),
                 )
-                .child(TableCell::new().bg(background).child(row.status))
+                .child(TableCell::new().bg(background).child(menu(2, row.status)))
                 .child(TableCell::new().bg(background).child(if row.selected {
                     button.primary()
                 } else {
@@ -349,7 +396,7 @@ fn record_table(
                     .py(px(10.))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(crate::text_size(12.))
                             .text_color(theme.muted_strong)
                             .child(format!("Showing {shown} of {}", shown + hidden)),
                     )
@@ -375,10 +422,27 @@ fn record_table(
 }
 
 fn inventory_table(v: &ViewCtx<'_>, limit: usize) -> RecordTable {
-    let items = &v.data.products.items;
+    let items = v
+        .data
+        .products
+        .items
+        .iter()
+        .filter(|product| {
+            matches_filter(
+                v.inventory_filter,
+                [
+                    Some(product.name.as_str()),
+                    Some(product.sku.as_str()),
+                    product.category.as_deref(),
+                    product.model_number.as_deref(),
+                    product.part_number.as_deref(),
+                ],
+            )
+        })
+        .collect::<Vec<_>>();
     let total = items.len();
     let rows = items
-        .iter()
+        .into_iter()
         .take(limit)
         .map(|product| {
             let on_hand = v.data.on_hand(product.id);
@@ -413,11 +477,26 @@ fn inventory_table(v: &ViewCtx<'_>, limit: usize) -> RecordTable {
 }
 
 fn price_table(v: &ViewCtx<'_>, limit: usize) -> RecordTable {
-    let items = &v.data.price_entries.items;
+    let items = v
+        .data
+        .price_entries
+        .items
+        .iter()
+        .filter(|entry| {
+            let product = v.data.product(entry.product_id);
+            matches_filter(
+                v.pricebook_filter,
+                [
+                    product.map(|product| product.name.as_str()),
+                    product.map(|product| product.sku.as_str()),
+                ],
+            )
+        })
+        .collect::<Vec<_>>();
     let total = items.len();
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     let rows = items
-        .iter()
+        .into_iter()
         .take(limit)
         .map(|entry| {
             let product = v

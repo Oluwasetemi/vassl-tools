@@ -54,6 +54,33 @@ impl Theme {
         }
     }
 
+    /// The light counterpart of [`Theme::groknight`]. `bright_white` is the strongest text colour
+    /// and `black` its opposite, whichever theme is on.
+    pub fn daylight() -> Self {
+        Self {
+            foreground: hex(0x26272b),
+            background: hex(0xf4f4f5),
+            black: hex(0xffffff),
+            bright_white: hex(0x0d0e11),
+            bright_red: hex(0xb3243f),
+            bright_green: hex(0x3f6f12),
+            bright_yellow: hex(0x8a5300),
+            bright_blue: hex(0x1f55c4),
+            cyan: hex(0x0b6e86),
+            sidebar_bg: rgba(0xe9e9ece6).into(),
+            main_bg: rgba(0xf6f6f7e6).into(),
+            surface: rgba(0xffffffd9).into(),
+            surface_raised: rgba(0xfffffff2).into(),
+            modal_bg: hex(0xffffff),
+            border: rgba(0xd4d4d9ff).into(),
+            muted: hex(0x6b6c73),
+            muted_strong: hex(0x4a4b52),
+            hover: rgba(0xe4e4e8cc).into(),
+            selected: rgba(0xdbe2f3ee).into(),
+            accent: hex(0x1f55c4),
+        }
+    }
+
     pub fn window_fill(self) -> Hsla {
         transparent_black()
     }

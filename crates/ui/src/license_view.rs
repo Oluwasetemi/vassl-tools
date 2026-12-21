@@ -2,7 +2,7 @@
 //! instead of everything else. `vassl_tools_core::license` decides what is valid.
 
 use chrono::NaiveDate;
-use gpui::{div, prelude::*, px, AnyElement, Context, Entity, Subscription, Window};
+use gpui::{div, prelude::*, AnyElement, Context, Entity, Subscription, Window};
 use gpui_component::{
     button::{Button, ButtonVariants},
     form::{field, v_form},
@@ -205,7 +205,7 @@ impl RootView {
         .when_some(self.licensing.error.clone(), |this, error| {
             this.child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(crate::text_size(13.))
                     .text_color(theme.bright_red)
                     .child(error),
             )
@@ -268,7 +268,7 @@ impl RootView {
         )
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(crate::text_size(13.))
                 .text_color(theme.foreground)
                 .child(help),
         )

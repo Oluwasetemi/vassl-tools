@@ -71,14 +71,14 @@ pub(super) fn heading(theme: &Theme, title: String, subtitle: String) -> impl In
         .gap_1()
         .child(
             div()
-                .text_size(px(17.))
+                .text_size(crate::text_size(17.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.bright_white)
                 .child(title),
         )
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(crate::text_size(13.))
                 .text_color(theme.muted_strong)
                 .child(subtitle),
         )
@@ -87,7 +87,7 @@ pub(super) fn heading(theme: &Theme, title: String, subtitle: String) -> impl In
 pub(super) fn section_title(theme: &Theme, title: &'static str) -> impl IntoElement {
     div()
         .pt(px(6.))
-        .text_size(px(12.))
+        .text_size(crate::text_size(12.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.muted)
         .child(title)
@@ -147,7 +147,7 @@ fn product_detail(v: &ViewCtx<'_>, product: &Product, cx: &mut Context<RootView>
                 .items_center()
                 .child(
                     div()
-                        .text_size(px(22.))
+                        .text_size(crate::text_size(22.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.bright_white)
                         .child(format!("{} {}", quantity_text(on_hand), product.unit)),
@@ -200,6 +200,11 @@ fn product_detail(v: &ViewCtx<'_>, product: &Product, cx: &mut Context<RootView>
                 optional_text(product.replacement.as_ref()),
             ))
         })
+        .children(price_history(
+            v,
+            id,
+            v.data.current_price(id).map(|entry| entry.id),
+        ))
         .child(
             h_flex()
                 .gap_2()
@@ -262,7 +267,7 @@ fn stock_history(v: &ViewCtx<'_>) -> AnyElement {
     }
     if history.items.is_empty() {
         return div()
-            .text_size(px(12.))
+            .text_size(crate::text_size(12.))
             .text_color(theme.muted)
             .child(if history.loading {
                 "Loading…"
@@ -293,7 +298,7 @@ fn stock_history(v: &ViewCtx<'_>) -> AnyElement {
             };
             h_flex()
                 .gap_2()
-                .text_size(px(12.))
+                .text_size(crate::text_size(12.))
                 .child(
                     div()
                         .w(px(76.))
@@ -319,6 +324,48 @@ fn stock_history(v: &ViewCtx<'_>) -> AnyElement {
         .into_any_element()
 }
 
+/// Every price recorded for a product, newest first. `shown` is marked.
+fn price_history(v: &ViewCtx<'_>, product_id: i64, shown: Option<i64>) -> Option<AnyElement> {
+    if !v.user.can(Permission::Pricebook) {
+        return None;
+    }
+    let mut entries: Vec<_> = v
+        .data
+        .price_entries
+        .items
+        .iter()
+        .filter(|entry| entry.product_id == product_id)
+        .collect();
+    if entries.is_empty() {
+        return None;
+    }
+    entries.sort_by(|a, b| (&b.effective_date, b.id).cmp(&(&a.effective_date, a.id)));
+    Some(
+        v_flex()
+            .gap_2()
+            .child(section_title(v.theme, "Price history"))
+            .children(entries.into_iter().map(|entry| {
+                h_flex()
+                    .justify_between()
+                    .gap_3()
+                    .text_size(crate::text_size(12.))
+                    .text_color(if shown == Some(entry.id) {
+                        v.theme.bright_white
+                    } else {
+                        v.theme.muted_strong
+                    })
+                    .child(entry.effective_date.clone())
+                    .child(format!("qty {}", quantity_text(entry.quantity)))
+                    .child(format!(
+                        "cost {}",
+                        money(&entry.currency, entry.cost_price_usd)
+                    ))
+                    .child(money(&entry.currency, entry.selling_price_usd))
+            }))
+            .into_any_element(),
+    )
+}
+
 fn price_detail(v: &ViewCtx<'_>, entry: &PriceEntry, cx: &mut Context<RootView>) -> AnyElement {
     let theme = v.theme;
     let product = v
@@ -335,7 +382,7 @@ fn price_detail(v: &ViewCtx<'_>, entry: &PriceEntry, cx: &mut Context<RootView>)
         ))
         .child(
             div()
-                .text_size(px(22.))
+                .text_size(crate::text_size(22.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.bright_white)
                 .child(money(&entry.currency, entry.selling_price_usd)),
@@ -351,6 +398,7 @@ fn price_detail(v: &ViewCtx<'_>, entry: &PriceEntry, cx: &mut Context<RootView>)
         .when_some(entry.notes.as_ref(), |this, notes| {
             this.child(detail_line(theme, "Notes", notes))
         })
+        .children(price_history(v, entry.product_id, Some(id)))
         .child(
             h_flex()
                 .gap_2()
@@ -404,7 +452,7 @@ fn project_detail(v: &ViewCtx<'_>, project: &Project, cx: &mut Context<RootView>
         .when_some(project.description.as_ref(), |this, description| {
             this.child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(crate::text_size(13.))
                     .text_color(theme.foreground)
                     .child(description.clone()),
             )
@@ -494,7 +542,7 @@ fn project_detail(v: &ViewCtx<'_>, project: &Project, cx: &mut Context<RootView>
         .when(quotations.is_empty(), |this| {
             this.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(crate::text_size(12.))
                     .text_color(theme.muted)
                     .child("No quotations for this project yet."),
             )
@@ -590,7 +638,7 @@ fn supplier_detail(v: &ViewCtx<'_>, supplier: &Supplier, cx: &mut Context<RootVi
             this.child(section_title(theme, "Preferred supplier for"))
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(crate::text_size(12.))
                         .text_color(theme.muted_strong)
                         .child(if products.is_empty() {
                             "No products yet.".to_owned()
