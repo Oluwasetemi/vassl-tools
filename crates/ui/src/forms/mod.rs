@@ -288,14 +288,14 @@ pub(crate) fn form_overlay(
                                 .gap_1()
                                 .child(
                                     div()
-                                        .text_size(px(20.))
+                                        .text_size(crate::text_size(20.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.bright_white)
                                         .child(frame.title),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(13.))
+                                        .text_size(crate::text_size(13.))
                                         .text_color(theme.muted_strong)
                                         .child(frame.subtitle),
                                 ),
@@ -363,6 +363,7 @@ pub(crate) fn form_overlay(
                         )
                         .child(
                             Button::new(SharedString::from(format!("{}-save", frame.id)))
+                                .debug_selector(|| "form-save".into())
                                 .primary()
                                 .loading(saving)
                                 .disabled(saving)

@@ -132,8 +132,27 @@ fn sign_in_at(
     };
     failures.clear(&key);
     drop(failures);
-    session::start(conn, id)?;
+    // Together, so a sign-in that cannot be recorded does not leave a session behind.
+    write(conn, |conn| {
+        session::start(conn, id)?;
+        log_audit(conn, "users", id, "sign_in", None::<&AuthUser>, None)
+    })?;
     Ok(Some(get_user_unchecked(conn, id)?))
+}
+
+/// Records the sign-out in the audit log, then ends the session. A session that already ended
+/// is left alone. Failing to record it does not keep anyone signed in.
+///
+/// # Errors
+///
+/// Fails when the database cannot be read, or the session cannot be ended.
+pub fn sign_out(conn: &Connection) -> Result<()> {
+    if let Some(user) = session::current_user(conn)? {
+        if let Err(err) = log_audit(conn, "users", user.id, "sign_out", None::<&AuthUser>, None) {
+            tracing::warn!("could not record the sign-out: {err:#}");
+        }
+    }
+    session::sign_out(conn)
 }
 
 /// The active account named `username`: the exact spelling first, then ignoring case if only
@@ -557,6 +576,27 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         migrate(&conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn a_failing_audit_log_leaves_no_half_signed_in_or_stuck_session() {
+        let conn = crate::test_support::signed_in_conn();
+        conn.execute_batch(
+            "CREATE TEMP TRIGGER no_audit BEFORE INSERT ON audit_log \
+             BEGIN SELECT RAISE(ABORT, 'audit is full'); END",
+        )
+        .unwrap();
+        sign_out(&conn).unwrap();
+        assert_eq!(session::current_user(&conn).unwrap(), None);
+
+        let name: String = conn
+            .query_row("SELECT username FROM users LIMIT 1", [], |row| row.get(0))
+            .unwrap();
+        let hash = hash_password("secret123").unwrap();
+        conn.execute("UPDATE users SET password_hash = ?1", [hash])
+            .unwrap();
+        assert!(sign_in(&conn, &name, "secret123").is_err());
+        assert_eq!(session::current_user(&conn).unwrap(), None);
     }
 
     #[test]

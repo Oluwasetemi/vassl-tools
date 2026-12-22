@@ -140,14 +140,14 @@ fn header(
                         .min_w_0()
                         .child(
                             div()
-                                .text_size(px(14.))
+                                .text_size(crate::text_size(14.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.bright_white)
                                 .child("VASSL Tools"),
                         )
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(crate::text_size(11.))
                                 .text_color(theme.muted_strong)
                                 .truncate()
                                 .child("Security systems supply"),
@@ -232,7 +232,12 @@ fn quick_actions(
                 .hover(|style| style.bg(theme.hover).text_color(theme.muted_strong))
                 .on_click(open_search)
                 .child(Icon::new(IconName::Search).size(px(14.)))
-                .child(div().flex_1().text_size(px(13.)).child("Search"))
+                .child(
+                    div()
+                        .flex_1()
+                        .text_size(crate::text_size(13.))
+                        .child("Search"),
+                )
                 .children(shortcut.map(|kbd| kbd.appearance(false))),
         )
         .child(new_button)
@@ -341,7 +346,7 @@ fn group_heading(
         .gap_1()
         .items_center()
         .rounded(px(6.))
-        .text_size(px(11.))
+        .text_size(crate::text_size(11.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(theme.muted_strong)
         .cursor_pointer()
@@ -442,7 +447,7 @@ fn nav_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(13.))
+                .text_size(crate::text_size(13.))
                 .child(label),
         )
         .children(badge.map(|badge| badge_pill(theme, badge)))
@@ -469,7 +474,7 @@ fn badge_pill(theme: &Theme, badge: NavBadge) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .rounded_full()
-        .text_size(px(11.))
+        .text_size(crate::text_size(11.))
         .font_weight(FontWeight::MEDIUM)
         .bg(color.opacity(0.14))
         .text_color(color)
@@ -591,14 +596,14 @@ fn recent_row(theme: &Theme, row: RecentRow, cx: &mut Context<RootView>) -> impl
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(13.))
+                        .text_size(crate::text_size(13.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme.foreground)
                         .child(row.reference),
                 )
                 .children(row.age.map(|age| {
                     div()
-                        .text_size(px(11.))
+                        .text_size(crate::text_size(11.))
                         .text_color(theme.muted_strong)
                         .child(age)
                 })),
@@ -607,7 +612,7 @@ fn recent_row(theme: &Theme, row: RecentRow, cx: &mut Context<RootView>) -> impl
             div()
                 .pl(px(15.))
                 .truncate()
-                .text_size(px(11.))
+                .text_size(crate::text_size(11.))
                 .text_color(theme.muted_strong)
                 .child(format!("{} · {}", row.status.label(), row.context)),
         )
@@ -692,14 +697,14 @@ fn update_card(
                             .min_w_0()
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(crate::text_size(12.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.bright_white)
                                     .child(title),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(crate::text_size(11.))
                                     .text_color(theme.muted_strong)
                                     .child(detail),
                             ),
@@ -751,13 +756,7 @@ fn update_dot(
                 .on_click(cx.listener(move |this, _, window, cx| match action {
                     Some((_, action)) => this.run_update_action(action, window, cx),
                     // Mid-download there is nothing to press; show the progress in Settings.
-                    None => {
-                        // A search left in the box would show its own match instead.
-                        let search = this.settings_form.search.clone();
-                        search.update(cx, |input, cx| input.set_value("", window, cx));
-                        this.settings_form.page = SettingsPage::About;
-                        this.show(Section::Settings, window, cx);
-                    }
+                    None => this.show_settings_page(SettingsPage::About, window, cx),
                 })),
         ),
     )
@@ -777,7 +776,7 @@ fn account_menu(v: &ViewCtx<'_>, collapsed: bool, root: WeakEntity<RootView>) ->
         .bg(theme.accent.opacity(0.18))
         .border_1()
         .border_color(theme.accent.opacity(0.4))
-        .text_size(px(11.))
+        .text_size(crate::text_size(11.))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.accent)
         .child(nav::initials(&name));
@@ -804,14 +803,14 @@ fn account_menu(v: &ViewCtx<'_>, collapsed: bool, root: WeakEntity<RootView>) ->
                             div()
                                 .w_full()
                                 .truncate()
-                                .text_size(px(13.))
+                                .text_size(crate::text_size(13.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.bright_white)
                                 .child(name.clone()),
                         )
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(crate::text_size(11.))
                                 .text_color(theme.muted_strong)
                                 .child(user_role(v.user)),
                         ),
@@ -878,7 +877,7 @@ fn version_line(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> impl IntoElement
         .px(px(6.))
         .items_center()
         .gap_1()
-        .text_size(px(11.))
+        .text_size(crate::text_size(11.))
         .text_color(theme.muted_strong)
         .child(format!("v{}", env!("CARGO_PKG_VERSION")))
         .when(up_to_date, |this| {

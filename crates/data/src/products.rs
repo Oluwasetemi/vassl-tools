@@ -1,3 +1,4 @@
+use anyhow::bail;
 use anyhow::Result;
 use rusqlite::{params, Connection};
 use vassl_tools_core::Validate as _;
@@ -69,6 +70,28 @@ pub fn create_product(conn: &Connection, product: NewProduct) -> Result<Product>
             Option::<&Product>::None,
             Some(&created),
         )?;
+        Ok(created)
+    })
+}
+
+/// Creates a product and records `initial_stock` units already on hand, or neither.
+///
+/// # Errors
+///
+/// Fails as [`create_product`] does, or when the quantity is negative or not finite.
+pub fn create_product_with_stock(
+    conn: &Connection,
+    product: NewProduct,
+    initial_stock: f64,
+) -> Result<Product> {
+    if !initial_stock.is_finite() || initial_stock < 0.0 {
+        bail!("Initial stock must be 0 or more.");
+    }
+    write(conn, |conn| {
+        let created = create_product(conn, product)?;
+        if initial_stock > 0.0 {
+            crate::stock_entries::record_initial(conn, created.id, initial_stock)?;
+        }
         Ok(created)
     })
 }

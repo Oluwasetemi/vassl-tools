@@ -43,19 +43,19 @@ impl RenderOnce for MetricCard {
             .bg(self.theme.surface)
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(crate::text_size(12.))
                     .text_color(self.theme.muted_strong)
                     .child(self.label),
             )
             .child(
                 div()
-                    .text_size(px(28.))
+                    .text_size(crate::text_size(28.))
                     .text_color(self.theme.bright_white)
                     .child(self.value),
             )
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(crate::text_size(13.))
                     .text_color(self.theme.muted)
                     .child(self.detail),
             )

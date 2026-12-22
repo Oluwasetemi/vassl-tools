@@ -1,4 +1,6 @@
-use anyhow::Result;
+use std::collections::HashMap;
+
+use anyhow::{bail, Result};
 use rusqlite::Connection;
 
 use vassl_tools_core::{license, Permission};
@@ -21,6 +23,14 @@ pub fn load_app_settings(conn: &Connection) -> Result<AppSettings> {
     Ok(AppSettings {
         inventory_low_stock_threshold: get_setting(conn, "inventory.low_stock_threshold")?
             .unwrap_or(defaults.inventory_low_stock_threshold),
+        inventory_default_unit: get_setting(conn, "inventory.default_unit")?
+            .unwrap_or(defaults.inventory_default_unit),
+        inventory_sku_auto: get_setting(conn, "inventory.sku_auto_enabled")?
+            .unwrap_or(defaults.inventory_sku_auto),
+        inventory_sku_fields: get_setting(conn, "inventory.sku_fields")?
+            .unwrap_or(defaults.inventory_sku_fields),
+        inventory_sku_separator: get_setting(conn, "inventory.sku_separator")?
+            .unwrap_or(defaults.inventory_sku_separator),
         pricebook_currency: get_setting(conn, "pricebook.currency")?
             .unwrap_or(defaults.pricebook_currency),
         pricebook_usd_to_jmd_rate: get_setting(conn, "pricebook.usd_to_jmd_rate")?
@@ -80,6 +90,64 @@ pub fn save_settings_group(
     })
 }
 
+/// Whether `key` is a display or keyboard preference.
+fn is_preference(key: &str) -> bool {
+    key.starts_with("appearance.") || key.starts_with("keymap.")
+}
+
+/// Appearance and keyboard shortcuts, by setting key. They hold nothing private and shape the
+/// sign-in screen too, so they are read without a session.
+///
+/// # Errors
+///
+/// Fails when the database cannot be read.
+pub fn load_preferences(conn: &Connection) -> Result<HashMap<String, String>> {
+    let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
+    let rows = stmt
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+    Ok(rows
+        .into_iter()
+        .filter(|(key, _)| is_preference(key))
+        .collect())
+}
+
+/// Saves one appearance or keyboard preference; `None` returns it to the default. Any signed-in
+/// user may, and nothing is audited.
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, `key` is not a preference, or the database cannot be written.
+pub fn save_preference(conn: &Connection, key: &str, value: Option<&str>) -> Result<()> {
+    write(conn, |conn| {
+        session::require(conn, &[])?;
+        if !is_preference(key) {
+            bail!("{key} is not a preference.");
+        }
+        match value {
+            Some(value) => set_setting(conn, key, value)?,
+            None => {
+                conn.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Returns several preferences to their defaults, all or none. Any signed-in user may.
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, a key is not a preference, or the database cannot be written.
+pub fn delete_preferences(conn: &Connection, keys: &[String]) -> Result<()> {
+    write(conn, |conn| {
+        for key in keys {
+            save_preference(conn, key, None)?;
+        }
+        Ok(())
+    })
+}
+
 /// The license key saved for this workspace, if any. It is read before anything else is loaded.
 ///
 /// # Errors
@@ -119,6 +187,22 @@ fn save_all(conn: &Connection, settings: &AppSettings) -> Result<()> {
         conn,
         "inventory.low_stock_threshold",
         &settings.inventory_low_stock_threshold,
+    )?;
+    set_setting(
+        conn,
+        "inventory.default_unit",
+        &settings.inventory_default_unit,
+    )?;
+    set_setting(
+        conn,
+        "inventory.sku_auto_enabled",
+        &settings.inventory_sku_auto,
+    )?;
+    set_setting(conn, "inventory.sku_fields", &settings.inventory_sku_fields)?;
+    set_setting(
+        conn,
+        "inventory.sku_separator",
+        &settings.inventory_sku_separator,
     )?;
     set_setting(conn, "pricebook.currency", &settings.pricebook_currency)?;
     set_setting(

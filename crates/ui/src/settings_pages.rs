@@ -3,6 +3,8 @@
 
 use vassl_tools_core::{AuthUser, Permission};
 
+use crate::help::Document;
+
 /// A page of Settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SettingsPage {
@@ -11,7 +13,10 @@ pub(crate) enum SettingsPage {
     Inventory,
     PriceBook,
     Quotations,
+    Appearance,
     Shortcuts,
+    Help,
+    WhatsNew,
     License,
     About,
     Users,
@@ -41,7 +46,10 @@ pub(crate) const NAV: [NavGroup; 4] = [
     NavGroup {
         heading: Some("App"),
         pages: &[
+            SettingsPage::Appearance,
             SettingsPage::Shortcuts,
+            SettingsPage::Help,
+            SettingsPage::WhatsNew,
             SettingsPage::License,
             SettingsPage::About,
         ],
@@ -60,6 +68,17 @@ pub(crate) enum Control {
     ChangePassword,
     SignOut,
     LowStock,
+    DefaultUnit,
+    SkuAuto,
+    SkuFields,
+    SkuSeparator,
+    Theme,
+    Font,
+    TextSize,
+    /// A document filling the whole card.
+    Document(Document),
+    LastBackup,
+    Reset,
     Currency,
     ExchangeRate,
     Markup,
@@ -69,6 +88,7 @@ pub(crate) enum Control {
     NotesTemplate,
     /// The shortcut at this index of [`crate::actions::SHORTCUTS`].
     Shortcut(usize),
+    ResetShortcuts,
     LicenseEdition,
     LicenseExpiry,
     LicenseKey,
@@ -112,7 +132,10 @@ impl SettingsPage {
             Self::Inventory => "Inventory",
             Self::PriceBook => "Price book",
             Self::Quotations => "Quotations",
+            Self::Appearance => "Appearance",
             Self::Shortcuts => "Keyboard shortcuts",
+            Self::Help => "Help",
+            Self::WhatsNew => "What's new",
             Self::License => "License",
             Self::About => "About",
             Self::Users => "Users",
@@ -169,12 +192,65 @@ impl SettingsPage {
                     ],
                 },
             ],
-            Self::Inventory => vec![Section {
-                heading: "Stock",
+            Self::Inventory => vec![
+                Section {
+                    heading: "Stock",
+                    rows: vec![
+                        row(
+                            "Low stock level",
+                            "The minimum for products that set none of their own. 0 means no minimum.",
+                            Control::LowStock,
+                        ),
+                        row(
+                            "Default unit",
+                            "What new products are counted in.",
+                            Control::DefaultUnit,
+                        ),
+                    ],
+                },
+                Section {
+                    heading: "SKU format",
+                    rows: vec![
+                        row(
+                            "Use this format",
+                            "Make a blank SKU from the fields below. Off, the part or model number is used.",
+                            Control::SkuAuto,
+                        ),
+                        row(
+                            "Fields",
+                            "In order, separated by commas: name, category, model_number, part_number.",
+                            Control::SkuFields,
+                        ),
+                        row("Separator", "Put between the fields.", Control::SkuSeparator),
+                    ],
+                },
+            ],
+            Self::Appearance => vec![Section {
+                heading: "Display",
+                rows: vec![
+                    row("Theme", "Dark or light.", Control::Theme),
+                    row("Font", "Used throughout the app.", Control::Font),
+                    row(
+                        "Text size",
+                        "Scales text and spacing.",
+                        Control::TextSize,
+                    ),
+                ],
+            }],
+            Self::Help => vec![Section {
+                heading: "User guide",
                 rows: vec![row(
-                    "Low stock level",
-                    "The minimum for products that set none of their own. 0 means no minimum.",
-                    Control::LowStock,
+                    "User guide",
+                    "How to use VASSL Tools.",
+                    Control::Document(Document::UserGuide),
+                )],
+            }],
+            Self::WhatsNew => vec![Section {
+                heading: "Release notes",
+                rows: vec![row(
+                    "Release notes",
+                    "What changed in each version.",
+                    Control::Document(Document::Changelog),
                 )],
             }],
             Self::PriceBook => vec![Section {
@@ -235,6 +311,11 @@ impl SettingsPage {
                     .map(|(index, shortcut)| {
                         row(shortcut.label, shortcut.description, Control::Shortcut(index))
                     })
+                    .chain([row(
+                        "Reset all shortcuts",
+                        "Puts every key back to its default.",
+                        Control::ResetShortcuts,
+                    )])
                     .collect(),
             }],
             Self::License => vec![Section {
@@ -306,6 +387,11 @@ impl SettingsPage {
                     heading: "Backups",
                     rows: vec![
                         row(
+                            "Last backup",
+                            "When a copy was last saved from this computer.",
+                            Control::LastBackup,
+                        ),
+                        row(
                             "Back up now",
                             "Save a complete copy of the data, safe to take while the app is open.",
                             Control::BackUp,
@@ -316,6 +402,14 @@ impl SettingsPage {
                             Control::Restore,
                         ),
                     ],
+                },
+                Section {
+                    heading: "Reset",
+                    rows: vec![row(
+                        "Reset all data",
+                        "Start again with an empty database. The current data is kept beside it.",
+                        Control::Reset,
+                    )],
                 },
                 Section {
                     heading: "Import",
@@ -452,7 +546,10 @@ mod tests {
             SettingsPage::Inventory,
             SettingsPage::PriceBook,
             SettingsPage::Quotations,
+            SettingsPage::Appearance,
             SettingsPage::Shortcuts,
+            SettingsPage::Help,
+            SettingsPage::WhatsNew,
             SettingsPage::License,
             SettingsPage::About,
             SettingsPage::Users,

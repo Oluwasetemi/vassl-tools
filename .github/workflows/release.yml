@@ -60,15 +60,21 @@ jobs:
         include:
           - target: aarch64-apple-darwin
             arch: arm64
+            builds: aarch64-apple-darwin
           - target: x86_64-apple-darwin
             arch: x86_64
+            builds: x86_64-apple-darwin
+          # One download for either kind of Mac. The updater still takes the per-chip zips.
+          - target: universal-apple-darwin
+            arch: universal
+            builds: aarch64-apple-darwin,x86_64-apple-darwin
     env:
       SIGNED: ${{ secrets.DEV_ID_CERT != '' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.builds }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.target }}
@@ -80,7 +86,16 @@ jobs:
       - name: Build
         env:
           VASSL_SIGNING_SECRET: ${{ secrets.VASSL_SIGNING_SECRET }}
-        run: cargo build --release --locked --target ${{ matrix.target }} -p vassl-tools-desktop
+          BUILDS: ${{ matrix.builds }}
+        run: |
+          for target in ${BUILDS//,/ }; do
+            cargo build --release --locked --target "$target" -p vassl-tools-desktop
+          done
+          if [[ "$BUILDS" == *,* ]]; then
+            mkdir -p target/universal-apple-darwin/release
+            lipo -create target/{aarch64,x86_64}-apple-darwin/release/vassl-tools \
+              -output target/universal-apple-darwin/release/vassl-tools
+          fi
 
       - name: Import signing certificate
         if: env.SIGNED == 'true'

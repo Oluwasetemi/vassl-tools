@@ -100,6 +100,28 @@ pub(crate) fn record_purchase(
     )
 }
 
+/// The stock a new product is entered with. Creating the product already checked the grant.
+pub(crate) fn record_initial(
+    conn: &Connection,
+    product_id: i64,
+    quantity: f64,
+) -> Result<StockEntry> {
+    insert(
+        conn,
+        &NewStockEntry {
+            product_id,
+            quantity,
+            unit_cost_usd: 0.0,
+            supplier: None,
+            acquired_at: chrono::Utc::now().to_rfc3339(),
+            acquisition_type: AcquisitionType::Restock,
+            project_id: None,
+            invoice_ref: None,
+            notes: Some("Initial stock.".into()),
+        },
+    )
+}
+
 fn insert(conn: &Connection, entry: &NewStockEntry) -> Result<StockEntry> {
     conn.execute(
         "INSERT INTO stock_entries \

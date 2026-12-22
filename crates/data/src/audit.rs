@@ -149,7 +149,7 @@ pub fn latest_audit(conn: &Connection) -> Result<Option<AuditEntry>> {
     session::require(conn, &[Permission::Admin])?;
     let mut stmt = conn.prepare(
         "SELECT id, table_name, record_id, action, changed_by, changed_at, NULL, NULL \
-         FROM audit_log ORDER BY id DESC LIMIT 1",
+         FROM audit_log WHERE action NOT IN ('sign_in', 'sign_out') ORDER BY id DESC LIMIT 1",
     )?;
     let mut rows = stmt.query_map([], audit_row)?;
     Ok(rows.next().transpose()?)

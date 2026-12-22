@@ -97,10 +97,14 @@ impl RootView {
             | SearchTarget::Project(id)
             | SearchTarget::Quotation(id) => id,
         };
-        if section == Section::Suppliers {
-            // A filter that hides the record would make the jump look like it did nothing.
-            self.supplier_filter
-                .update(cx, |input, cx| input.set_value("", window, cx));
+        // A filter that hides the record would make the jump look like it did nothing.
+        let filter = match section {
+            Section::Suppliers => Some(&self.supplier_filter),
+            Section::Inventory => Some(&self.inventory_filter),
+            _ => None,
+        };
+        if let Some(filter) = filter {
+            filter.update(cx, |input, cx| input.set_value("", window, cx));
         }
         self.state.select(section);
         self.select_record(section, id, window, cx);
@@ -150,7 +154,7 @@ impl RootView {
             .empty(move |_, _, _| {
                 div()
                     .p(px(14.))
-                    .text_size(px(13.))
+                    .text_size(crate::text_size(13.))
                     .text_color(theme.muted_strong)
                     .child(if blank {
                         "Type a name, SKU, client, email or quotation number."
@@ -218,7 +222,7 @@ fn search_item(theme: &Theme, hit: SearchHit) -> CommandItem {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(13.))
+                    .text_size(crate::text_size(13.))
                     .text_color(theme.bright_white)
                     .child(label.clone()),
             )
@@ -227,7 +231,7 @@ fn search_item(theme: &Theme, hit: SearchHit) -> CommandItem {
                     .flex_none()
                     .max_w(px(220.))
                     .truncate()
-                    .text_size(px(12.))
+                    .text_size(crate::text_size(12.))
                     .text_color(theme.muted)
                     .child(detail.clone()),
             )

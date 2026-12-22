@@ -1,20 +1,24 @@
 use gpui::{
     actions, prelude::*, px, size, App, Bounds, KeyBinding, Menu, MenuItem, OsAction, QuitMode,
-    TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowOptions,
+    TitlebarOptions, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions,
 };
-use gpui_component::{input, Root};
+use gpui_component::{input, GlobalState, Root};
 use gpui_platform::application;
 use std::path::PathBuf;
 use vassl_tools_data::DbExecutor;
 use vassl_tools_ui::{
     actions::{
-        self as app_actions, CheckForUpdates, NewRecord, OpenSearch, ShowAuditLog, ShowDashboard,
-        ShowInventory, ShowPricebook, ShowProjects, ShowQuotations, ShowSettings, ShowSuppliers,
+        self as app_actions, CheckForUpdates, NewRecord, OpenSearch, RefreshMenus, ShowAbout,
+        ShowAuditLog, ShowChangelog, ShowDashboard, ShowHelp, ShowInventory, ShowPricebook,
+        ShowProjects, ShowQuotations, ShowSettings, ShowSuppliers, ZoomIn, ZoomOut,
     },
     RootView, Startup,
 };
 
-actions!(vassl_tools, [Quit]);
+actions!(
+    vassl_tools,
+    [Quit, Hide, HideOthers, ShowAll, Minimize, Zoom]
+);
 
 const APP_NAME: &str = "VASSL Tools";
 const APP_ID: &str = "dev.oluwasetemi.vassl-tools";
@@ -39,8 +43,13 @@ fn main() {
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("ctrl-q", Quit, None),
             ]);
-            cx.bind_keys(app_actions::key_bindings());
-            cx.set_menus(menus());
+            cx.bind_keys(app_actions::default_key_bindings());
+            if cfg!(target_os = "macos") {
+                bind_window_commands(cx);
+            }
+            set_menus(cx);
+            // Sent after a shortcut changes.
+            cx.on_action(|_: &RefreshMenus, cx| set_menus(cx));
 
             // Open (and, on first run, import into) the database before the first frame so the
             // window can show sign-in, an import summary, or a clear error straight away.
@@ -50,14 +59,58 @@ fn main() {
         });
 }
 
+/// Hiding and the Window menu, which macOS apps are expected to have.
+fn bind_window_commands(cx: &mut App) {
+    cx.on_action(|_: &Hide, cx| cx.hide());
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    cx.on_action(|_: &Minimize, cx| with_window(cx, Window::minimize_window));
+    cx.on_action(|_: &Zoom, cx| with_window(cx, Window::zoom_window));
+    cx.bind_keys([
+        KeyBinding::new("cmd-h", Hide, None),
+        KeyBinding::new("cmd-alt-h", HideOthers, None),
+        KeyBinding::new("cmd-m", Minimize, None),
+    ]);
+}
+
+fn with_window(cx: &mut App, run: fn(&Window)) {
+    // Deferred: the window is busy while it dispatches the command.
+    cx.defer(move |cx| {
+        if let Some(window) = cx.active_window() {
+            window.update(cx, |_, window, _| run(window)).ok();
+        }
+    });
+}
+
+/// macOS shows these in the system menu bar; elsewhere the window draws them itself.
+fn set_menus(cx: &mut App) {
+    cx.set_menus(menus());
+    if !cfg!(target_os = "macos") {
+        let owned = menus().into_iter().map(Menu::owned).collect();
+        GlobalState::global_mut(cx).set_app_menus(owned);
+    }
+}
+
 fn menus() -> Vec<Menu> {
-    vec![
-        Menu::new(APP_NAME).items([
-            MenuItem::action("Settings…", ShowSettings),
-            MenuItem::action("Check for Updates…", CheckForUpdates),
+    let mac = cfg!(target_os = "macos");
+    let mut app_items = vec![
+        MenuItem::action("About VASSL Tools", ShowAbout),
+        MenuItem::action("Settings…", ShowSettings),
+        MenuItem::action("Check for Updates…", CheckForUpdates),
+        MenuItem::separator(),
+    ];
+    if mac {
+        app_items.extend([
+            MenuItem::action("Hide VASSL Tools", Hide),
+            MenuItem::action("Hide Others", HideOthers),
+            MenuItem::action("Show All", ShowAll),
             MenuItem::separator(),
-            MenuItem::action("Quit VASSL Tools", Quit),
-        ]),
+        ]);
+    }
+    app_items.push(MenuItem::action("Quit VASSL Tools", Quit));
+
+    let mut menus = vec![
+        Menu::new(APP_NAME).items(app_items),
         Menu::new("File").items([
             MenuItem::action("New Record", NewRecord),
             MenuItem::action("Search…", OpenSearch),
@@ -81,7 +134,22 @@ fn menus() -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Audit Log", ShowAuditLog),
         ]),
-    ]
+        Menu::new("View").items([
+            MenuItem::action("Larger Text", ZoomIn),
+            MenuItem::action("Smaller Text", ZoomOut),
+        ]),
+    ];
+    if mac {
+        menus.push(Menu::new("Window").items([
+            MenuItem::action("Minimize", Minimize),
+            MenuItem::action("Zoom", Zoom),
+        ]));
+    }
+    menus.push(Menu::new("Help").items([
+        MenuItem::action("VASSL Tools Help", ShowHelp),
+        MenuItem::action("What's New", ShowChangelog),
+    ]));
+    menus
 }
 
 /// Writes logs to `<data_local_dir>/VASSL/logs/vassl-tools.<date>.log` (or a `logs` folder beside

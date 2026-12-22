@@ -45,6 +45,16 @@ pub(crate) struct ViewCtx<'a> {
     pub supplier_filter: &'a str,
     pub supplier_filter_input: &'a gpui::Entity<InputState>,
     pub supplier_sort_ascending: bool,
+    pub inventory_filter: &'a str,
+    pub inventory_filter_input: &'a gpui::Entity<InputState>,
+    pub pricebook_filter: &'a str,
+    pub pricebook_filter_input: &'a gpui::Entity<InputState>,
+    /// Filled with the ids of the rows drawn, for the arrow keys.
+    pub row_ids: &'a std::cell::RefCell<Vec<i64>>,
+    pub main_scroll: &'a gpui::ScrollHandle,
+    /// Set when the selected row should be scrolled into view as it is next drawn.
+    pub reveal_selection: &'a std::rc::Rc<std::cell::Cell<bool>>,
+    pub reveal_confirm: &'a std::rc::Rc<std::cell::Cell<bool>>,
     /// A spreadsheet import is running.
     pub importing: bool,
     pub licensing: &'a crate::license_view::Licensing,
@@ -52,6 +62,9 @@ pub(crate) struct ViewCtx<'a> {
     pub audit_filter: &'a str,
     pub audit_filter_input: &'a gpui::Entity<InputState>,
     pub settings_form: &'a SettingsForm,
+    pub preferences: &'a std::collections::HashMap<String, String>,
+    /// The shortcut waiting for new keys.
+    pub recording: Option<usize>,
     pub db_path: Option<&'a std::path::Path>,
     pub save: SaveState,
     /// Narrow window: the detail panel goes under the table instead of beside it.
@@ -115,33 +128,41 @@ pub(crate) fn main_content(
         .min_w_0()
         .child(
             div()
+                .relative()
                 .flex()
                 .flex_col()
                 .flex_1()
-                .gap_4()
-                .p(px(24.))
-                .overflow_y_scrollbar()
-                .child(page_header(
-                    theme,
-                    section,
-                    v.user,
-                    v.save,
-                    v.overlay_open,
-                    cx,
-                ))
-                .when(!metrics.is_empty(), |this| {
-                    this.child(
-                        div()
-                            .grid()
-                            .grid_cols(4)
-                            .gap_3()
-                            .children(metrics.into_iter().map(|metric| {
-                                MetricCard::new(metric.label, metric.value, metric.detail)
-                                    .theme(theme)
-                            })),
-                    )
-                })
-                .child(section_body(v, section, cx)),
+                .min_h_0()
+                .child(
+                    div()
+                        .id("main-scroll")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .gap_4()
+                        .p(px(24.))
+                        .overflow_y_scroll()
+                        .track_scroll(v.main_scroll)
+                        .child(page_header(
+                            theme,
+                            section,
+                            v.user,
+                            v.save,
+                            v.overlay_open,
+                            cx,
+                        ))
+                        .when(!metrics.is_empty(), |this| {
+                            this.child(div().grid().grid_cols(4).gap_3().children(
+                                metrics.into_iter().map(|metric| {
+                                    MetricCard::new(metric.label, metric.value, metric.detail)
+                                        .theme(theme)
+                                }),
+                            ))
+                        })
+                        .child(section_body(v, section, cx)),
+                )
+                .vertical_scrollbar(v.main_scroll),
         )
         .child(status_bar(section, v.user, v.data))
 }
@@ -163,14 +184,14 @@ fn page_header(
                 .gap_2()
                 .child(
                     div()
-                        .text_size(px(28.))
+                        .text_size(crate::text_size(28.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.bright_white)
                         .child(section.label()),
                 )
                 .child(
                     div()
-                        .text_size(px(14.))
+                        .text_size(crate::text_size(14.))
                         .text_color(theme.muted_strong)
                         .child(section.description()),
                 ),
@@ -257,13 +278,13 @@ fn panel(
                 .child(Icon::new(section_icon(section)).size(px(16.)))
                 .child(
                     div()
-                        .text_size(px(16.))
+                        .text_size(crate::text_size(16.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.bright_white)
                         .child(title),
                 )
-                .child(div().flex_1())
-                .children(toolbar),
+                // Wraps under itself when the panel is too narrow for one line.
+                .child(h_flex().flex_1().min_w_0().justify_end().children(toolbar)),
         )
         .child(body)
         .into_any_element()
@@ -460,13 +481,13 @@ pub(crate) fn detail_line(theme: &Theme, label: &'static str, value: &str) -> im
         .gap_1()
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(crate::text_size(11.))
                 .text_color(theme.muted)
                 .child(label),
         )
         .child(
             div()
-                .text_size(px(13.))
+                .text_size(crate::text_size(13.))
                 .text_color(theme.bright_white)
                 .child(value.to_owned()),
         )
@@ -480,13 +501,13 @@ type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static>;
 
 /// The red "are you sure" box under a Delete button.
 pub(crate) fn confirm_delete(
-    theme: &Theme,
-    overlay_open: bool,
+    v: &ViewCtx<'_>,
     message: &'static str,
     on_confirm: Handler,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
-    v_flex()
+    let (theme, overlay_open) = (v.theme, v.overlay_open);
+    let question = v_flex()
         .gap_2()
         .p(px(12.))
         .rounded(px(12.))
@@ -513,7 +534,16 @@ pub(crate) fn confirm_delete(
                             cx.notify();
                         })),
                 ),
-        )
+        );
+    // The wrapper is what gets scrolled to, so the box's border counts too.
+    div()
+        .debug_selector(|| "confirm-delete-box".into())
+        .relative()
+        .child(question)
+        .child(crate::row_actions::reveal(
+            v.main_scroll.clone(),
+            v.reveal_confirm.clone(),
+        ))
 }
 
 /// A Delete button that asks first, shown only to users allowed to delete.

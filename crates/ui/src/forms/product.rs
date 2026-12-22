@@ -6,8 +6,10 @@ use gpui_component::{
     select::Select,
 };
 use vassl_tools_core::Validate as _;
-use vassl_tools_core::{derive_sku, NewProduct, Product};
-use vassl_tools_data::{create_product, delete_product, list_price_entries, update_product};
+use vassl_tools_core::{derive_sku, AppSettings, NewProduct, Product};
+use vassl_tools_data::{
+    create_product_with_stock, delete_product, list_price_entries, update_product,
+};
 
 use super::{
     close_handler, form_overlay, input_with, number, optional, picked, picker, reset_picker,
@@ -27,6 +29,8 @@ pub(crate) struct ProductForm {
     part: Entity<InputState>,
     duty: Entity<InputState>,
     replacement: Entity<InputState>,
+    /// Only for a new product.
+    pub(crate) initial_stock: Entity<InputState>,
     notes: Entity<InputState>,
     supplier: Picker<i64>,
     end_of_life: bool,
@@ -51,6 +55,7 @@ impl ProductForm {
             part: text_input("Part number", window, cx),
             duty: input_with("0", window, cx),
             replacement: text_input("Replacement product", window, cx),
+            initial_stock: input_with("0", window, cx),
             notes: text_input("Notes", window, cx),
             supplier: picker(Vec::new(), window, cx),
             end_of_life: false,
@@ -61,6 +66,7 @@ impl ProductForm {
         &mut self,
         product: Option<&Product>,
         suppliers: Vec<Choice<i64>>,
+        default_unit: String,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -87,7 +93,7 @@ impl ProductForm {
         );
         set(
             &self.unit,
-            product.map_or_else(|| "pcs".into(), |p| p.unit.clone()),
+            product.map_or(default_unit, |p| p.unit.clone()),
             window,
             cx,
         );
@@ -128,12 +134,13 @@ impl ProductForm {
             cx,
         );
         set(&self.notes, text(product.map(|p| &p.notes)), window, cx);
+        set(&self.initial_stock, "0", window, cx);
         let preferred = product.and_then(|p| p.preferred_supplier_id);
         reset_picker(&self.supplier, suppliers, preferred.as_ref(), window, cx);
         self.end_of_life = product.is_some_and(|p| p.end_of_life);
     }
 
-    fn read(&self, cx: &App) -> Result<NewProduct, String> {
+    fn read(&self, settings: &AppSettings, cx: &App) -> Result<NewProduct, String> {
         let name = value(&self.name, cx);
         if name.is_empty() {
             return Err("Enter the product name.".into());
@@ -142,18 +149,16 @@ impl ProductForm {
         let duty_percent = number(&self.duty, "Duty percent", cx)?;
         let description = value(&self.description, cx);
         let sku = optional(&self.sku, cx).unwrap_or_else(|| {
-            derive_sku(
-                &name,
-                &description,
-                &value(&self.model, cx),
-                &value(&self.part, cx),
-            )
+            let (model, part) = (value(&self.model, cx), value(&self.part, cx));
+            settings
+                .sku_for(&name, &value(&self.category, cx), &model, &part)
+                .unwrap_or_else(|| derive_sku(&name, &description, &model, &part))
         });
         let product = NewProduct {
             sku,
             name,
             category: optional(&self.category, cx),
-            unit: optional(&self.unit, cx).unwrap_or_else(|| "pcs".into()),
+            unit: optional(&self.unit, cx).unwrap_or_else(|| settings.default_unit()),
             min_stock_level,
             description: (!description.is_empty()).then_some(description),
             notes: optional(&self.notes, cx),
@@ -229,6 +234,14 @@ impl ProductForm {
                         .description("Restock alerts start here. 0 uses the workspace default.")
                         .child(self.state.reveal(Input::new(&self.min_stock))),
                 )
+                .when(!editing, |form| {
+                    form.child(
+                        field()
+                            .label("Initial stock")
+                            .description("Units already on hand.")
+                            .child(self.state.reveal(Input::new(&self.initial_stock))),
+                    )
+                })
                 .child(
                     field()
                         .label("Duty percent")
@@ -291,7 +304,8 @@ impl RootView {
 
     pub(crate) fn open_product_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let suppliers = self.supplier_choices();
-        self.product_form.fill(None, suppliers, window, cx);
+        let unit = self.settings_form.saved().default_unit();
+        self.product_form.fill(None, suppliers, unit, window, cx);
         self.product_form.state.open_new();
     }
 
@@ -305,14 +319,21 @@ impl RootView {
             return;
         };
         let suppliers = self.supplier_choices();
+        let unit = self.settings_form.saved().default_unit();
         self.product_form
-            .fill(Some(&product), suppliers, window, cx);
+            .fill(Some(&product), suppliers, unit, window, cx);
         self.product_form.state.open_edit(id);
     }
 
     pub(crate) fn submit_product_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let product = match self.product_form.read(cx) {
-            Ok(product) => product,
+        let editing = self.product_form.state.editing;
+        let initial = match editing {
+            Some(_) => Ok(0.0),
+            None => number(&self.product_form.initial_stock, "Initial stock", cx),
+        };
+        let product = self.product_form.read(self.settings_form.saved(), cx);
+        let (product, initial) = match product.and_then(|p| Ok((p, initial?))) {
+            Ok(read) => read,
             Err(message) => {
                 self.product_form.state.error = Some(message);
                 return;
@@ -321,14 +342,13 @@ impl RootView {
         if !self.begin_save() {
             return;
         }
-        let editing = self.product_form.state.editing;
         self.run_db(
             window,
             cx,
             move |conn| {
                 match editing {
                     Some(id) => update_product(conn, id, product)?,
-                    None => create_product(conn, product)?,
+                    None => create_product_with_stock(conn, product, initial)?,
                 };
                 load_inventory(conn)
             },

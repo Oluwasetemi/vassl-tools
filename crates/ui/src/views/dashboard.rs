@@ -50,7 +50,7 @@ fn card(theme: &Theme, icon: IconName, title: &'static str) -> gpui::Div {
                 .child(Icon::new(icon).size(px(16.)))
                 .child(
                     div()
-                        .text_size(px(16.))
+                        .text_size(crate::text_size(16.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.bright_white)
                         .child(title),
@@ -76,7 +76,7 @@ fn restock_card(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement {
         .when(alerts.is_empty(), |this| {
             this.child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(crate::text_size(13.))
                     .text_color(theme.muted_strong)
                     .child("Everything is above its minimum stock level."),
             )
@@ -100,7 +100,7 @@ fn restock_card(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement {
                         )
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(crate::text_size(12.))
                                 .text_color(theme.muted_strong)
                                 .child(format!(
                                     "{} on hand · minimum {}",
@@ -132,7 +132,7 @@ fn open_quotes_card(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement {
         .when(open.is_empty(), |this| {
             this.child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(crate::text_size(13.))
                     .text_color(theme.muted_strong)
                     .child("No drafts or quotations waiting on a client."),
             )
@@ -160,7 +160,7 @@ fn open_quotes_card(v: &ViewCtx<'_>, cx: &mut Context<RootView>) -> AnyElement {
                         )
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(crate::text_size(12.))
                                 .text_color(theme.muted_strong)
                                 .child(client),
                         ),

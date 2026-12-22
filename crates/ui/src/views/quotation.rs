@@ -97,8 +97,7 @@ pub(super) fn detail(
         )
         .when(v.pending_delete == Some(DeleteTarget::Quotation), |this| {
             this.child(confirm_delete(
-                theme,
-                v.overlay_open,
+                v,
                 if quotation.status.holds_stock() {
                     "Delete this accepted quotation? Its products go back into stock."
                 } else {
@@ -113,7 +112,7 @@ pub(super) fn detail(
         .when(quotation.status.holds_stock(), |this| {
             this.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(crate::text_size(12.))
                     .text_color(theme.bright_yellow)
                     .child("Accepted: changing lines moves stock straight away."),
             )
@@ -182,7 +181,7 @@ fn lines(v: &ViewCtx<'_>, quotation_id: i64, cx: &mut Context<RootView>) -> AnyE
             .rounded(px(10.))
             .border_1()
             .border_color(theme.border)
-            .text_size(px(12.))
+            .text_size(crate::text_size(12.))
             .text_color(theme.muted)
             .child(if !matches_quote || items.loading {
                 "Loading lines…"
@@ -228,7 +227,7 @@ fn lines(v: &ViewCtx<'_>, quotation_id: i64, cx: &mut Context<RootView>) -> AnyE
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(12.))
+                                        .text_size(crate::text_size(12.))
                                         .text_color(theme.muted_strong)
                                         .child(pricing),
                                 ),
@@ -287,7 +286,7 @@ fn lines(v: &ViewCtx<'_>, quotation_id: i64, cx: &mut Context<RootView>) -> AnyE
 fn totals(theme: &Theme, totals: &QuotationTotals) -> impl IntoElement {
     let row = |label: String, amount: String, strong: bool| {
         h_flex()
-            .text_size(px(13.))
+            .text_size(crate::text_size(13.))
             .child(
                 div()
                     .flex_1()
