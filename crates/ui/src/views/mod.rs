@@ -54,6 +54,7 @@ pub(crate) struct ViewCtx<'a> {
     pub main_scroll: &'a gpui::ScrollHandle,
     /// Set when the selected row should be scrolled into view as it is next drawn.
     pub reveal_selection: &'a std::rc::Rc<std::cell::Cell<bool>>,
+    pub reveal_confirm: &'a std::rc::Rc<std::cell::Cell<bool>>,
     /// A spreadsheet import is running.
     pub importing: bool,
     pub licensing: &'a crate::license_view::Licensing,
@@ -500,13 +501,13 @@ type Handler = Box<dyn Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static>;
 
 /// The red "are you sure" box under a Delete button.
 pub(crate) fn confirm_delete(
-    theme: &Theme,
-    overlay_open: bool,
+    v: &ViewCtx<'_>,
     message: &'static str,
     on_confirm: Handler,
     cx: &mut Context<RootView>,
 ) -> impl IntoElement {
-    v_flex()
+    let (theme, overlay_open) = (v.theme, v.overlay_open);
+    let question = v_flex()
         .gap_2()
         .p(px(12.))
         .rounded(px(12.))
@@ -533,7 +534,16 @@ pub(crate) fn confirm_delete(
                             cx.notify();
                         })),
                 ),
-        )
+        );
+    // The wrapper is what gets scrolled to, so the box's border counts too.
+    div()
+        .debug_selector(|| "confirm-delete-box".into())
+        .relative()
+        .child(question)
+        .child(crate::row_actions::reveal(
+            v.main_scroll.clone(),
+            v.reveal_confirm.clone(),
+        ))
 }
 
 /// A Delete button that asks first, shown only to users allowed to delete.

@@ -134,6 +134,20 @@ pub fn save_preference(conn: &Connection, key: &str, value: Option<&str>) -> Res
     })
 }
 
+/// Returns several preferences to their defaults, all or none. Any signed-in user may.
+///
+/// # Errors
+///
+/// Fails when nobody is signed in, a key is not a preference, or the database cannot be written.
+pub fn delete_preferences(conn: &Connection, keys: &[String]) -> Result<()> {
+    write(conn, |conn| {
+        for key in keys {
+            save_preference(conn, key, None)?;
+        }
+        Ok(())
+    })
+}
+
 /// The license key saved for this workspace, if any. It is read before anything else is loaded.
 ///
 /// # Errors

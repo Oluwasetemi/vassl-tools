@@ -55,6 +55,8 @@ impl Appearance {
         } else {
             ThemeMode::Dark
         };
+        // A change of mode keeps the font set before it, so start from the system's again.
+        ComponentTheme::global_mut(cx).font_family = ".SystemUIFont".into();
         ComponentTheme::change(mode, Some(window), cx);
         let theme = ComponentTheme::global_mut(cx);
         // Spacing and text are sized in rems, which the window takes from this.
@@ -62,6 +64,7 @@ impl Appearance {
         if let Some(font) = &self.font {
             theme.font_family = font.clone().into();
         }
+        ComponentTheme::sync_base(cx);
         window.refresh();
         if self.light {
             Theme::daylight()

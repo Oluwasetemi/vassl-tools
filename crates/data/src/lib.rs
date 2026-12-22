@@ -68,8 +68,8 @@ pub use quotations::{
 pub use rusqlite::Connection;
 pub use session::{current_user, require, AccessError};
 pub use settings::{
-    load_app_settings, load_license_key, load_preferences, save_app_settings, save_license_key,
-    save_preference, save_settings_group, AppSettings, SettingsGroup,
+    delete_preferences, load_app_settings, load_license_key, load_preferences, save_app_settings,
+    save_license_key, save_preference, save_settings_group, AppSettings, SettingsGroup,
 };
 pub use stock_entries::{
     create_stock_entry, current_stock_for_product, get_stock_entry, list_stock_entries_for_product,

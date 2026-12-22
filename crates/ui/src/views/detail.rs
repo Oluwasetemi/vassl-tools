@@ -241,8 +241,7 @@ fn product_detail(v: &ViewCtx<'_>, product: &Product, cx: &mut Context<RootView>
         )
         .when(v.pending_delete == Some(DeleteTarget::Product), |this| {
             this.child(confirm_delete(
-                theme,
-                v.overlay_open,
+                v,
                 "Delete this product with its price and stock history? Quotation lines keep \
                  their text.",
                 Box::new(cx.listener(|this, _, window, cx| {
@@ -415,8 +414,7 @@ fn price_detail(v: &ViewCtx<'_>, entry: &PriceEntry, cx: &mut Context<RootView>)
         )
         .when(v.pending_delete == Some(DeleteTarget::PriceEntry), |this| {
             this.child(confirm_delete(
-                theme,
-                v.overlay_open,
+                v,
                 "Delete this price?",
                 Box::new(cx.listener(|this, _, window, cx| {
                     this.delete_selected_price_entry(window, cx);
@@ -529,8 +527,7 @@ fn project_detail(v: &ViewCtx<'_>, project: &Project, cx: &mut Context<RootView>
         )
         .when(v.pending_delete == Some(DeleteTarget::Project), |this| {
             this.child(confirm_delete(
-                theme,
-                v.overlay_open,
+                v,
                 "Delete this project and all of its quotations? Stock already used stays used.",
                 Box::new(cx.listener(|this, _, window, cx| {
                     this.delete_selected_project(window, cx);
@@ -625,8 +622,7 @@ fn supplier_detail(v: &ViewCtx<'_>, supplier: &Supplier, cx: &mut Context<RootVi
         )
         .when(v.pending_delete == Some(DeleteTarget::Supplier), |this| {
             this.child(confirm_delete(
-                theme,
-                v.overlay_open,
+                v,
                 "Delete this supplier? Products that use it keep working without one.",
                 Box::new(cx.listener(|this, _, window, cx| {
                     this.delete_selected_supplier(window, cx);

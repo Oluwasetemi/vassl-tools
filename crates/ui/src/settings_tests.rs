@@ -574,3 +574,263 @@ fn the_arrows_scroll_to_the_selected_row(cx: &mut TestAppContext) {
         .expect("the first row");
     assert!(first.top() >= page.top() && first.bottom() <= page.bottom());
 }
+
+fn shortcut(label: &str) -> usize {
+    actions::SHORTCUTS
+        .iter()
+        .position(|shortcut| shortcut.label == label)
+        .unwrap()
+}
+
+impl Screen<'_> {
+    fn record(&mut self, label: &str) {
+        let index = shortcut(label);
+        self.cx.update(|_, cx| {
+            self.view
+                .update(cx, |view, cx| view.record_shortcut(index, cx));
+        });
+        self.settle();
+    }
+
+    fn reset_shortcuts(&mut self) {
+        self.cx.update(|window, cx| {
+            self.view
+                .update(cx, |view, cx| view.reset_all_shortcuts(window, cx));
+        });
+        self.settle();
+    }
+
+    fn focus_inventory_filter(&mut self) {
+        self.cx.update(|window, cx| {
+            let filter = self.view.read(cx).inventory_filter.clone();
+            filter.update(cx, |input, cx| input.focus(window, cx));
+        });
+        self.settle();
+    }
+
+    fn inventory_filter(&mut self) -> String {
+        self.cx.read(|cx| {
+            let filter = &self.view.read(cx).inventory_filter;
+            filter.read(cx).value().to_string()
+        })
+    }
+
+    /// The first and last keys bound to search: what the Mac menu bar and the window show.
+    fn search_keys(&mut self) -> (String, String) {
+        self.cx.read(|cx| {
+            let keymap = cx.key_bindings();
+            let keymap = keymap.borrow();
+            let keys: Vec<String> = keymap
+                .bindings_for_action(&actions::OpenSearch)
+                .map(|binding| binding.keystrokes()[0].inner().unparse())
+                .collect();
+            (keys[0].clone(), keys[keys.len() - 1].clone())
+        })
+    }
+}
+
+#[gpui::test]
+fn leaving_the_shortcuts_page_ends_the_recording(cx: &mut TestAppContext) {
+    let mut screen = inventory("recording", cx);
+    screen.cx.update(|window, cx| {
+        screen.view.update(cx, |view, cx| {
+            view.settings_form.page = SettingsPage::Shortcuts;
+            view.open_section(Section::Settings, window, cx);
+        });
+    });
+    screen.settle();
+    screen.record("Inventory");
+    screen
+        .cx
+        .read(|cx| assert!(screen.view.read(cx).recording.is_some()));
+
+    screen.cx.update(|window, cx| {
+        screen.view.update(cx, |view, cx| {
+            view.open_section(Section::Inventory, window, cx)
+        });
+    });
+    screen.settle();
+    screen
+        .cx
+        .read(|cx| assert!(screen.view.read(cx).recording.is_none()));
+    screen.focus_inventory_filter();
+    screen.cx.simulate_input("bear");
+    screen.settle();
+    assert_eq!(screen.inventory_filter(), "bear");
+}
+
+#[gpui::test]
+fn a_click_elsewhere_ends_the_recording(cx: &mut TestAppContext) {
+    let mut screen = Screen::open("click-away", SettingsPage::Shortcuts, cx);
+    screen.record("Inventory");
+    let search = screen.cx.update(|window, _| window.viewport_size());
+    screen.cx.simulate_click(
+        gpui::point(search.width - gpui::px(4.), search.height - gpui::px(4.)),
+        Modifiers::none(),
+    );
+    screen.settle();
+    screen
+        .cx
+        .read(|cx| assert!(screen.view.read(cx).recording.is_none()));
+    screen.search("gct");
+    assert_eq!(screen.page(), SettingsPage::Quotations);
+}
+
+#[gpui::test]
+fn going_back_to_the_system_font_takes_effect_at_once(cx: &mut TestAppContext) {
+    let mut screen = Screen::open("font", SettingsPage::Appearance, cx);
+    let font = |screen: &mut Screen<'_>| screen.cx.read(|cx| Theme::global(cx).font_family.clone());
+    let system = font(&mut screen);
+    for choice in [Some("Menlo".to_owned()), None] {
+        screen.cx.update(|window, cx| {
+            screen.view.update(cx, |view, cx| {
+                view.set_preference("appearance.font_family".into(), choice, window, cx);
+            });
+        });
+        screen.settle();
+    }
+    assert_eq!(font(&mut screen), system);
+}
+
+#[gpui::test]
+fn releasing_a_shortcut_leaves_text_editing_alone(cx: &mut TestAppContext) {
+    let mut screen = inventory("editing-keys", cx);
+    screen.cx.update(|window, cx| {
+        screen.view.update(cx, |view, cx| {
+            view.settings_form.page = SettingsPage::Shortcuts;
+            view.open_section(Section::Settings, window, cx);
+        });
+    });
+    screen.settle();
+    screen.record("Dashboard");
+    screen.cx.simulate_keystrokes("secondary-left");
+    screen.settle();
+    assert_eq!(
+        screen.preference("keymap.vassl::OpenDashboard").as_deref(),
+        Some("secondary-left")
+    );
+    screen.reset_shortcuts();
+    screen.cx.update(|window, cx| {
+        screen.view.update(cx, |view, cx| {
+            view.open_section(Section::Inventory, window, cx)
+        });
+    });
+    screen.settle();
+    screen.focus_inventory_filter();
+    screen.cx.simulate_input("ab");
+    // Line start on the Mac, a word back elsewhere; either way before the last letter typed.
+    screen.cx.simulate_keystrokes("secondary-left");
+    screen.cx.simulate_input("c");
+    screen.settle();
+    assert_eq!(screen.inventory_filter(), "cab");
+}
+
+#[gpui::test]
+fn swapped_shortcuts_reset_together_and_search_keeps_its_main_key(cx: &mut TestAppContext) {
+    let mut screen = Screen::open("swap", SettingsPage::Shortcuts, cx);
+    let main = gpui::Keystroke::parse("secondary-k").unwrap().unparse();
+    assert_eq!(screen.search_keys(), (main.clone(), main.clone()));
+
+    for (label, keys) in [("Dashboard", "secondary-1"), ("Inventory", "secondary-0")] {
+        let key = format!("keymap.{}", actions::SHORTCUTS[shortcut(label)].id);
+        screen.cx.update(|window, cx| {
+            screen.view.update(cx, |view, cx| {
+                view.preferences.insert(key, keys.into());
+                view.apply_preferences(window, cx);
+            });
+        });
+    }
+    screen.settle();
+    assert_eq!(screen.search_keys(), (main.clone(), main.clone()));
+    let press = |screen: &mut Screen<'_>, keys: &str| {
+        screen.cx.update(|window, cx| {
+            screen.view.read(cx).focus_handle.clone().focus(window, cx);
+        });
+        screen.settle();
+        screen.cx.simulate_keystrokes(keys);
+        screen.settle();
+        screen.section()
+    };
+    assert_eq!(press(&mut screen, "secondary-0"), Section::Inventory);
+    assert_eq!(press(&mut screen, "secondary-1"), Section::Home);
+
+    screen.reset_shortcuts();
+    assert_eq!(screen.search_keys(), (main.clone(), main));
+    assert_eq!(press(&mut screen, "secondary-1"), Section::Inventory);
+    assert_eq!(press(&mut screen, "secondary-0"), Section::Home);
+}
+
+#[gpui::test]
+fn an_imported_plain_key_shortcut_does_not_eat_typing(cx: &mut TestAppContext) {
+    let mut screen = inventory("plain-key", cx);
+    screen.cx.update(|window, cx| {
+        screen.view.update(cx, |view, cx| {
+            view.preferences
+                .insert("keymap.vassl::OpenInventory".into(), "a".into());
+            view.apply_preferences(window, cx);
+        });
+    });
+    screen.settle();
+    screen.focus_inventory_filter();
+    screen.cx.simulate_input("bear");
+    screen.settle();
+    assert_eq!(screen.inventory_filter(), "bear");
+}
+
+#[gpui::test]
+fn the_help_menu_is_not_diverted_by_an_old_settings_search(cx: &mut TestAppContext) {
+    let mut screen = Screen::open("old-search", SettingsPage::General, cx);
+    screen.search("gct");
+    screen.cx.update(|window, cx| {
+        screen.view.update(cx, |view, cx| {
+            view.close_settings(window, cx);
+            view.focus_handle.focus(window, cx);
+        });
+    });
+    screen.settle();
+    screen.cx.dispatch_action(actions::ShowHelp);
+    screen.settle();
+    assert_eq!(screen.page(), SettingsPage::Help);
+    screen.cx.read(|cx| {
+        let search = &screen.view.read(cx).settings_form.search;
+        assert_eq!(search.read(cx).value(), "");
+    });
+}
+
+#[gpui::test]
+fn jumping_to_a_product_clears_a_filter_that_would_hide_it(cx: &mut TestAppContext) {
+    let mut screen = inventory("jump", cx);
+    screen.focus_inventory_filter();
+    screen.cx.simulate_input("bear");
+    screen.settle();
+    screen.cx.update(|window, cx| {
+        screen.view.update(cx, |view, cx| {
+            view.go_to(vassl_tools_core::SearchTarget::Product(1), window, cx);
+        });
+    });
+    screen.settle();
+    assert_eq!(screen.inventory_filter(), "");
+    assert_eq!(screen.rows(), 2);
+}
+
+#[gpui::test]
+fn deleting_from_a_row_in_a_small_window_shows_the_confirmation(cx: &mut TestAppContext) {
+    let mut screen = inventory("small-delete", cx);
+    screen
+        .cx
+        .simulate_resize(gpui::size(gpui::px(960.), gpui::px(640.)));
+    screen.settle();
+    screen.choose_from_menu("row-menu-Inventory-1-0", 5);
+    screen.settle();
+    let page = screen
+        .cx
+        .read(|cx| screen.view.read(cx).main_scroll.bounds());
+    let confirm = screen
+        .cx
+        .debug_bounds("confirm-delete-box")
+        .expect("the confirmation");
+    assert!(
+        confirm.top() >= page.top() && confirm.bottom() <= page.bottom(),
+        "{confirm:?} is outside {page:?}"
+    );
+}

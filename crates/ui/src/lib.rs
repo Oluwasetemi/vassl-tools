@@ -97,6 +97,8 @@ pub struct RootView {
     /// The page's scroll position, moved to keep a row picked with the arrows on screen.
     main_scroll: ScrollHandle,
     reveal_selection: std::rc::Rc<std::cell::Cell<bool>>,
+    /// Set when a delete is asked for from a row, to scroll its confirmation into view.
+    reveal_confirm: std::rc::Rc<std::cell::Cell<bool>>,
     audit_filter: Entity<InputState>,
     supplier_form: SupplierForm,
     product_form: ProductForm,
@@ -212,6 +214,7 @@ impl RootView {
             row_ids: Default::default(),
             main_scroll: ScrollHandle::new(),
             reveal_selection: Default::default(),
+            reveal_confirm: Default::default(),
             audit_filter: text_input("Filter by user, record or action", window, cx),
             supplier_form: SupplierForm::new(window, cx),
             product_form: ProductForm::new(window, cx),
@@ -511,6 +514,7 @@ impl RootView {
                         &this.inventory_filter,
                         &this.pricebook_filter,
                         &this.audit_filter,
+                        &this.settings_form.search,
                     ],
                     window,
                     cx,
@@ -733,7 +737,14 @@ impl RootView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.overlay_open() && !self.search.open {
+            return;
+        }
+        // A search left in the box would show its own match instead.
+        let search = self.settings_form.search.clone();
+        search.update(cx, |input, cx| input.set_value("", window, cx));
         self.settings_form.page = page;
+        self.settings_form.state.error = None;
         self.show(Section::Settings, window, cx);
     }
 
@@ -813,6 +824,7 @@ impl Render for RootView {
                 .into_any_element();
         }
 
+        self.drop_unseen_recording(cx);
         let section = self.state.selected_section;
         let supplier_filter = self.supplier_filter.read(cx).value().to_string();
         let audit_filter = self.audit_filter.read(cx).value().to_string();
@@ -836,6 +848,7 @@ impl Render for RootView {
             row_ids: &self.row_ids,
             main_scroll: &self.main_scroll,
             reveal_selection: &self.reveal_selection,
+            reveal_confirm: &self.reveal_confirm,
             importing: self.importing,
             updates: &self.updates.status,
             licensing: &self.licensing,
@@ -874,6 +887,12 @@ impl Render for RootView {
         shell
             .key_context(actions::KEY_CONTEXT)
             .track_focus(&self.focus_handle)
+            // Clicking elsewhere ends a shortcut recording; typing there must work.
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                if this.recording.take().is_some() {
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|this, _: &OpenSearch, window, cx| {
                 this.open_search(window, cx);
             }))

@@ -160,6 +160,7 @@ impl RootView {
                     Section::Suppliers => Some(DeleteTarget::Supplier),
                     Section::Home | Section::AuditLog | Section::Settings => None,
                 };
+                self.reveal_confirm.set(true);
             }
         }
         cx.notify();

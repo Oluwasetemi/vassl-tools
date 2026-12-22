@@ -97,8 +97,7 @@ pub(super) fn detail(
         )
         .when(v.pending_delete == Some(DeleteTarget::Quotation), |this| {
             this.child(confirm_delete(
-                theme,
-                v.overlay_open,
+                v,
                 if quotation.status.holds_stock() {
                     "Delete this accepted quotation? Its products go back into stock."
                 } else {

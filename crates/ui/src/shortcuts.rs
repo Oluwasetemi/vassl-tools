@@ -3,12 +3,13 @@
 
 use std::collections::HashMap;
 
-use gpui::{Context, KeyBinding, Keystroke, NoAction, Subscription, Window};
+use gpui::{Context, Keystroke, Subscription, Window};
 use gpui_component::{notification::Notification, WindowExt as _};
 
 use crate::{
     actions::{self, RefreshMenus, SHORTCUTS},
-    RootView,
+    settings_pages::{self, SettingsPage},
+    RootView, Section,
 };
 
 /// Keys that edit text, quit, hide or minimise, which a command must not take over.
@@ -37,18 +38,31 @@ fn setting(index: usize) -> String {
 }
 
 /// The keys of every shortcut, in [`SHORTCUTS`] order, with saved overrides applied.
+///
+/// An override is held to the same rules as a recorded one, because the previous app saved any
+/// key at all, such as a plain letter that would then never reach a text field.
 pub(crate) fn effective(preferences: &HashMap<String, String>) -> Vec<String> {
-    SHORTCUTS
+    let mut keys: Vec<String> = SHORTCUTS
         .iter()
         .enumerate()
         .map(|(index, shortcut)| {
             preferences
                 .get(&setting(index))
-                .filter(|keys| shortcut.can_change() && Keystroke::parse(keys).is_ok())
-                .cloned()
+                .filter(|_| shortcut.can_change())
+                .and_then(|keys| Keystroke::parse(keys).ok())
+                .and_then(|stroke| binding_text(&stroke))
+                .filter(|keys| !RESERVED.contains(&keys.as_str()))
                 .unwrap_or_else(|| shortcut.keys.to_owned())
         })
-        .collect()
+        .collect();
+    // An override on another command's keys gives way; of two overrides, the later one does.
+    while let Some(index) = (0..keys.len()).rev().find(|&index| {
+        keys[index] != SHORTCUTS[index].keys
+            && keys.iter().filter(|held| **held == keys[index]).count() > 1
+    }) {
+        keys[index] = SHORTCUTS[index].keys.to_owned();
+    }
+    keys
 }
 
 /// The pressed keys in `KeyBinding` syntax, or `None` without Cmd or Ctrl.
@@ -93,13 +107,9 @@ impl RootView {
         if keys == self.bound_shortcuts {
             return;
         }
-        let released: Vec<_> = self
-            .bound_shortcuts
-            .iter()
-            .filter(|held| !keys.contains(held))
-            .map(|held| KeyBinding::new(held, NoAction, None))
-            .collect();
-        cx.bind_keys(released);
+        // Everything bound before is released and bound again, which keeps the order menus
+        // read the shortcuts in.
+        cx.bind_keys(actions::release_bindings(&self.bound_shortcuts));
         cx.bind_keys(actions::key_bindings(&keys));
         self.bound_shortcuts = keys;
         // Menus show the keys they had when they were built.
@@ -151,14 +161,42 @@ impl RootView {
         self.set_preference(setting(index), value, window, cx);
     }
 
-    /// Puts every shortcut back to its default.
+    /// Ends a recording once its page is left, so it cannot go on swallowing keys.
+    pub(crate) fn drop_unseen_recording(&mut self, cx: &Context<Self>) {
+        if self.recording.is_none() {
+            return;
+        }
+        let query = self.settings_form.search.read(cx).value().to_string();
+        let shown = self.state.selected_section == Section::Settings
+            && !self.overlay_open()
+            && self.session.as_ref().is_some_and(|user| {
+                settings_pages::shown_page(self.settings_form.page, &query, user)
+                    == Some(SettingsPage::Shortcuts)
+            });
+        if !shown {
+            self.recording = None;
+        }
+    }
+
+    /// Puts every shortcut back to its default, all at once.
     pub(crate) fn reset_all_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recording = None;
-        for index in 0..SHORTCUTS.len() {
-            if self.preferences.contains_key(&setting(index)) {
-                self.set_preference(setting(index), None, window, cx);
-            }
-        }
+        let changed: Vec<String> = (0..SHORTCUTS.len())
+            .map(setting)
+            .filter(|key| self.preferences.remove(key).is_some())
+            .collect();
+        self.apply_preferences(window, cx);
+        self.run_db(
+            window,
+            cx,
+            move |conn| vassl_tools_data::delete_preferences(conn, &changed),
+            |_, result, window, cx| {
+                if let Err(err) = result {
+                    Self::notify_error(window, "Could not save the setting", &err, cx);
+                }
+            },
+        );
+        cx.notify();
     }
 
     pub(crate) fn reset_shortcut(
@@ -194,6 +232,32 @@ mod tests {
         assert_eq!(keys[0], "secondary-j");
         assert_eq!(keys[escape], "escape");
         assert_eq!(keys.len(), SHORTCUTS.len());
+    }
+
+    #[test]
+    fn imported_overrides_follow_the_recording_rules() {
+        let defaults = effective(&HashMap::new());
+        let read = |pairs: &[(usize, &str)]| {
+            effective(
+                &pairs
+                    .iter()
+                    .map(|&(index, keys)| (setting(index), keys.to_owned()))
+                    .collect(),
+            )
+        };
+        // A plain key, an editing key, another command's key and nonsense are all ignored.
+        for keys in ["a", "shift-a", "secondary-c", defaults[5].as_str(), ""] {
+            assert_eq!(read(&[(4, keys)]), defaults, "{keys:?}");
+        }
+        // Two overrides on the same key: the first keeps it.
+        let both = read(&[(4, "secondary-j"), (5, "secondary-j")]);
+        assert_eq!(
+            (both[4].as_str(), both[5].as_str()),
+            ("secondary-j", "secondary-1")
+        );
+        // Swapping two commands' keys stays allowed.
+        let swapped = read(&[(4, &defaults[5]), (5, &defaults[4])]);
+        assert_eq!((&swapped[4], &swapped[5]), (&defaults[5], &defaults[4]));
     }
 
     #[test]

@@ -97,10 +97,14 @@ impl RootView {
             | SearchTarget::Project(id)
             | SearchTarget::Quotation(id) => id,
         };
-        if section == Section::Suppliers {
-            // A filter that hides the record would make the jump look like it did nothing.
-            self.supplier_filter
-                .update(cx, |input, cx| input.set_value("", window, cx));
+        // A filter that hides the record would make the jump look like it did nothing.
+        let filter = match section {
+            Section::Suppliers => Some(&self.supplier_filter),
+            Section::Inventory => Some(&self.inventory_filter),
+            _ => None,
+        };
+        if let Some(filter) = filter {
+            filter.update(cx, |input, cx| input.set_value("", window, cx));
         }
         self.state.select(section);
         self.select_record(section, id, window, cx);

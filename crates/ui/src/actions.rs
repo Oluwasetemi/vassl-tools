@@ -3,7 +3,7 @@
 //!
 //! [`RootView`]: crate::RootView
 
-use gpui::{actions, KeyBinding};
+use gpui::{actions, KeyBinding, Unbind};
 
 actions!(
     vassl_tools,
@@ -178,39 +178,58 @@ pub const SHORTCUTS: [Shortcut; 18] = [
     },
 ];
 
+/// The binding of `shortcut` to `keys`.
+fn binding(shortcut: &Shortcut, keys: &str) -> KeyBinding {
+    // No context: text inputs, lists and menus bind their keys in their own contexts, which
+    // take precedence, and pass them on when they have nothing to do with them.
+    match shortcut.id {
+        "vassl::FocusSearch" => KeyBinding::new(keys, OpenSearch, None),
+        "vassl::OpenGlobalSearch" => KeyBinding::new(keys, OpenSearch, None),
+        "vassl::Find" => KeyBinding::new(keys, OpenSearch, None),
+        "vassl::NewRecord" => KeyBinding::new(keys, NewRecord, None),
+        "vassl::OpenDashboard" => KeyBinding::new(keys, ShowDashboard, None),
+        "vassl::OpenInventory" => KeyBinding::new(keys, ShowInventory, None),
+        "vassl::OpenQuotations" => KeyBinding::new(keys, ShowQuotations, None),
+        "vassl::OpenPriceBook" => KeyBinding::new(keys, ShowPricebook, None),
+        "vassl::OpenSuppliers" => KeyBinding::new(keys, ShowSuppliers, None),
+        "vassl::OpenProjects" => KeyBinding::new(keys, ShowProjects, None),
+        "vassl::OpenAuditLog" => KeyBinding::new(keys, ShowAuditLog, None),
+        "vassl::OpenSettings" => KeyBinding::new(keys, ShowSettings, None),
+        "vassl::IncreaseFontSize" => KeyBinding::new(keys, ZoomIn, None),
+        "vassl::DecreaseFontSize" => KeyBinding::new(keys, ZoomOut, None),
+        "escape" => KeyBinding::new(keys, DismissOverlay, None),
+        "enter" => KeyBinding::new(keys, SubmitOverlay, None),
+        // Scoped to the workspace, so an open menu or a text field keeps its own arrows.
+        "up" => KeyBinding::new(keys, SelectPreviousRow, Some(KEY_CONTEXT)),
+        "down" => KeyBinding::new(keys, SelectNextRow, Some(KEY_CONTEXT)),
+        other => unreachable!("no action for the shortcut {other}"),
+    }
+}
+
 /// Bindings for `keys`, which holds one keystroke per entry of [`SHORTCUTS`].
 pub fn key_bindings(keys: &[String]) -> Vec<KeyBinding> {
     let mut bindings: Vec<_> = SHORTCUTS
         .iter()
         .zip(keys)
-        // No context: text inputs, lists and menus bind their keys in their own contexts, which
-        // take precedence, and pass them on when they have nothing to do with them.
-        .map(|(shortcut, keys)| match shortcut.id {
-            "vassl::FocusSearch" => KeyBinding::new(keys, OpenSearch, None),
-            "vassl::OpenGlobalSearch" => KeyBinding::new(keys, OpenSearch, None),
-            "vassl::Find" => KeyBinding::new(keys, OpenSearch, None),
-            "vassl::NewRecord" => KeyBinding::new(keys, NewRecord, None),
-            "vassl::OpenDashboard" => KeyBinding::new(keys, ShowDashboard, None),
-            "vassl::OpenInventory" => KeyBinding::new(keys, ShowInventory, None),
-            "vassl::OpenQuotations" => KeyBinding::new(keys, ShowQuotations, None),
-            "vassl::OpenPriceBook" => KeyBinding::new(keys, ShowPricebook, None),
-            "vassl::OpenSuppliers" => KeyBinding::new(keys, ShowSuppliers, None),
-            "vassl::OpenProjects" => KeyBinding::new(keys, ShowProjects, None),
-            "vassl::OpenAuditLog" => KeyBinding::new(keys, ShowAuditLog, None),
-            "vassl::OpenSettings" => KeyBinding::new(keys, ShowSettings, None),
-            "vassl::IncreaseFontSize" => KeyBinding::new(keys, ZoomIn, None),
-            "vassl::DecreaseFontSize" => KeyBinding::new(keys, ZoomOut, None),
-            "escape" => KeyBinding::new(keys, DismissOverlay, None),
-            "enter" => KeyBinding::new(keys, SubmitOverlay, None),
-            // Scoped to the workspace, so an open menu or a text field keeps its own arrows.
-            "up" => KeyBinding::new(keys, SelectPreviousRow, Some(KEY_CONTEXT)),
-            "down" => KeyBinding::new(keys, SelectNextRow, Some(KEY_CONTEXT)),
-            other => unreachable!("no action for the shortcut {other}"),
-        })
+        .map(|(shortcut, keys)| binding(shortcut, keys))
         .collect();
-    // Bound last wins when a menu shows a shortcut, so the main search key goes after the other.
-    bindings.reverse();
+    // Three keys open search. The Mac menu bar shows a command's first binding and the menus
+    // drawn in the window its last, so the main key is bound at both ends.
+    bindings.push(binding(&SHORTCUTS[0], &keys[0]));
     bindings
+}
+
+/// Takes back what [`key_bindings`] bound for `keys`. Each command is unbound by name, so a
+/// text field or list using the same keys for something else keeps them.
+pub(crate) fn release_bindings(keys: &[String]) -> Vec<KeyBinding> {
+    SHORTCUTS
+        .iter()
+        .zip(keys)
+        .map(|(shortcut, keys)| {
+            let command = binding(shortcut, keys).action().name();
+            KeyBinding::new(keys, Unbind(command.into()), None)
+        })
+        .collect()
 }
 
 /// The bindings before any override.
