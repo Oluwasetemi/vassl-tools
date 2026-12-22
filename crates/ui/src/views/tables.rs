@@ -293,6 +293,7 @@ fn record_table(
     let (theme, overlay_open) = (v.theme, v.overlay_open);
     let actions = row_actions::actions_for(section, v.user);
     let view = cx.entity();
+    let (scroll, reveal_selection) = (v.main_scroll.clone(), v.reveal_selection.clone());
     let (shown, mut hidden) = visible_rows(table.rows.len(), limit);
     table.rows.truncate(shown);
     if let Some(total) = table.total {
@@ -344,6 +345,13 @@ fn record_table(
                         .col_span(2)
                         .bg(background)
                         .overflow_hidden()
+                        .relative()
+                        .when(row.selected, |cell| {
+                            cell.child(row_actions::reveal(
+                                scroll.clone(),
+                                reveal_selection.clone(),
+                            ))
+                        })
                         .child(menu(
                             0,
                             v_flex()

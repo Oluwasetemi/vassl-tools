@@ -194,6 +194,9 @@ impl RootView {
                 this.finish_save();
                 match result {
                     // The swap happens before the database opens, so start again.
+                    // A relaunch drops the environment, so a development run pointed at a
+                    // scratch database would come back on the real one. It only quits.
+                    Ok(()) if cfg!(debug_assertions) => cx.quit(),
                     Ok(()) => cx.restart(),
                     Err(err) => this.restore.state.error = Some(format!("{err:#}")),
                 }

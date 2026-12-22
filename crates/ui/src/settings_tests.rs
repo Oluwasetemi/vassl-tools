@@ -498,3 +498,79 @@ fn resetting_stages_an_empty_database_for_the_next_start(cx: &mut TestAppContext
     screen.click("form-save");
     assert!(staged.exists());
 }
+
+#[gpui::test]
+fn find_opens_search_and_shortcuts_reset_together(cx: &mut TestAppContext) {
+    let mut screen = Screen::open("find", SettingsPage::Shortcuts, cx);
+    screen.cx.update(|window, cx| {
+        screen.view.update(cx, |view, cx| {
+            view.set_preference(
+                "keymap.vassl::OpenInventory".into(),
+                Some("secondary-9".into()),
+                window,
+                cx,
+            );
+            view.open_section(Section::Home, window, cx);
+            view.focus_handle.focus(window, cx);
+        });
+    });
+    screen.settle();
+    screen.cx.simulate_keystrokes("secondary-f");
+    screen.settle();
+    assert!(screen.cx.read(|cx| screen.view.read(cx).search.open));
+    screen.cx.simulate_keystrokes("escape");
+    screen.settle();
+
+    screen.cx.update(|window, cx| {
+        screen
+            .view
+            .update(cx, |view, cx| view.reset_all_shortcuts(window, cx));
+    });
+    screen.settle();
+    assert_eq!(screen.preference("keymap.vassl::OpenInventory"), None);
+    screen.cx.update(|window, cx| {
+        screen.view.read(cx).focus_handle.clone().focus(window, cx);
+    });
+    screen.settle();
+    screen.cx.simulate_keystrokes("secondary-1");
+    screen.settle();
+    assert_eq!(screen.section(), Section::Inventory);
+}
+
+#[gpui::test]
+fn the_arrows_scroll_to_the_selected_row(cx: &mut TestAppContext) {
+    let mut screen = inventory("scroll", cx);
+    for number in 0..30 {
+        let sku: &'static str = Box::leak(format!("Z-{number:02}").into_boxed_str());
+        add_product(&mut screen, sku, sku);
+    }
+    screen.cx.update(|window, cx| {
+        screen
+            .view
+            .update(cx, |view, cx| view.load_workspace(window, cx));
+    });
+    screen.settle();
+    let offset = |screen: &mut Screen<'_>| {
+        screen
+            .cx
+            .read(|cx| screen.view.read(cx).main_scroll.offset().y)
+    };
+    let top = offset(&mut screen);
+    for _ in 0..30 {
+        screen.cx.simulate_keystrokes("down");
+        screen.settle();
+    }
+    assert!(offset(&mut screen) < top, "the page followed the selection");
+    for _ in 0..30 {
+        screen.cx.simulate_keystrokes("up");
+        screen.settle();
+    }
+    let page = screen
+        .cx
+        .read(|cx| screen.view.read(cx).main_scroll.bounds());
+    let first = screen
+        .cx
+        .debug_bounds("row-menu-Inventory-1-0")
+        .expect("the first row");
+    assert!(first.top() >= page.top() && first.bottom() <= page.bottom());
+}

@@ -30,7 +30,10 @@ pub use components::MetricCard;
 pub use theme::Theme;
 
 use anyhow::{anyhow, Result};
-use gpui::{div, prelude::*, px, Context, Entity, FocusHandle, FontWeight, Subscription, Window};
+use gpui::{
+    div, prelude::*, px, Context, Entity, FocusHandle, FontWeight, ScrollHandle, Subscription,
+    Window,
+};
 use gpui_component::{
     h_flex,
     input::{InputEvent, InputState},
@@ -48,8 +51,8 @@ use vassl_tools_data::{
 
 use actions::{
     CheckForUpdates, DismissOverlay, NewRecord, OpenSearch, SelectNextRow, SelectPreviousRow,
-    ShowAbout, ShowAuditLog, ShowDashboard, ShowHelp, ShowInventory, ShowPricebook, ShowProjects,
-    ShowQuotations, ShowSettings, ShowSuppliers, SubmitOverlay, ZoomIn, ZoomOut,
+    ShowAbout, ShowAuditLog, ShowChangelog, ShowDashboard, ShowHelp, ShowInventory, ShowPricebook,
+    ShowProjects, ShowQuotations, ShowSettings, ShowSuppliers, SubmitOverlay, ZoomIn, ZoomOut,
 };
 use forms::{
     text_input, LineItemForm, PriceForm, ProductForm, ProjectForm, QuotationForm, SaveState,
@@ -91,6 +94,9 @@ pub struct RootView {
     pricebook_filter: Entity<InputState>,
     /// The ids of the table rows drawn last, in order, for the arrow keys.
     row_ids: std::cell::RefCell<Vec<i64>>,
+    /// The page's scroll position, moved to keep a row picked with the arrows on screen.
+    main_scroll: ScrollHandle,
+    reveal_selection: std::rc::Rc<std::cell::Cell<bool>>,
     audit_filter: Entity<InputState>,
     supplier_form: SupplierForm,
     product_form: ProductForm,
@@ -204,6 +210,8 @@ impl RootView {
             inventory_filter: text_input("Filter products", window, cx),
             pricebook_filter: text_input("Filter by product or SKU", window, cx),
             row_ids: Default::default(),
+            main_scroll: ScrollHandle::new(),
+            reveal_selection: Default::default(),
             audit_filter: text_input("Filter by user, record or action", window, cx),
             supplier_form: SupplierForm::new(window, cx),
             product_form: ProductForm::new(window, cx),
@@ -826,6 +834,8 @@ impl Render for RootView {
             pricebook_filter: &pricebook_filter,
             pricebook_filter_input: &self.pricebook_filter,
             row_ids: &self.row_ids,
+            main_scroll: &self.main_scroll,
+            reveal_selection: &self.reveal_selection,
             importing: self.importing,
             updates: &self.updates.status,
             licensing: &self.licensing,
@@ -907,6 +917,9 @@ impl Render for RootView {
             }))
             .on_action(cx.listener(|this, _: &ShowHelp, w, cx| {
                 this.show_settings_page(settings_pages::SettingsPage::Help, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowChangelog, w, cx| {
+                this.show_settings_page(settings_pages::SettingsPage::WhatsNew, w, cx)
             }))
             .on_action(cx.listener(|this, _: &SelectPreviousRow, window, cx| {
                 this.select_adjacent(-1, window, cx);

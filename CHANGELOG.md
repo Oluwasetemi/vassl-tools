@@ -11,3 +11,4 @@ VASSL Tools has been rebuilt. Data from the previous app is imported the first t
 - Settings cover appearance, text size, default unit, SKU format and keyboard shortcuts.
 - A database can be reset, and Settings shows when it was last backed up.
 - A user guide and these notes are built into the app.
+- Cmd-F opens search, shortcuts can all be reset at once, and the Mac menus can hide, minimise and zoom the window.

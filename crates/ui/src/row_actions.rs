@@ -1,7 +1,11 @@
 //! What can be done to a table row without the detail panel: the right-click menu, and moving
 //! the selection with the arrow keys.
 
-use gpui::{div, prelude::*, AnyElement, ClipboardItem, Context, Entity, Window};
+use std::{cell::Cell, rc::Rc};
+
+use gpui::{
+    canvas, div, prelude::*, AnyElement, ClipboardItem, Context, Entity, ScrollHandle, Window,
+};
 use gpui_component::menu::{ContextMenuExt as _, PopupMenuItem};
 use vassl_tools_core::{AuthUser, Permission};
 
@@ -80,6 +84,32 @@ pub(crate) fn with_menu(
         .into_any_element()
 }
 
+/// Draws nothing; once the selected row is laid out, scrolls the page so all of it shows.
+pub(crate) fn reveal(scroll: ScrollHandle, wanted: Rc<Cell<bool>>) -> impl IntoElement {
+    canvas(
+        move |row, window, _| {
+            if !wanted.take() {
+                return;
+            }
+            let page = scroll.bounds();
+            let shift = if row.top() < page.top() {
+                page.top() - row.top()
+            } else if row.bottom() > page.bottom() {
+                page.bottom() - row.bottom()
+            } else {
+                return;
+            };
+            let mut offset = scroll.offset();
+            offset.y += shift;
+            scroll.set_offset(offset);
+            window.refresh();
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// The row `step` places from the selected one, staying within the list. With nothing selected
 /// in the list, the first row.
 fn neighbour(rows: &[i64], selected: Option<i64>, step: isize) -> Option<i64> {
@@ -156,6 +186,7 @@ impl RootView {
         match next {
             Some(id) if !self.overlay_open() && section != Section::Settings => {
                 self.select_record(section, id, window, cx);
+                self.reveal_selection.set(true);
                 cx.notify();
             }
             _ => cx.propagate(),

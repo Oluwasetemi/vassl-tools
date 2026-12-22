@@ -11,8 +11,8 @@ use crate::{
     RootView,
 };
 
-/// Keys that edit text or quit, which a command must not take over.
-const RESERVED: [&str; 8] = [
+/// Keys that edit text, quit, hide or minimise, which a command must not take over.
+const RESERVED: [&str; 11] = [
     "secondary-a",
     "secondary-c",
     "secondary-v",
@@ -21,6 +21,9 @@ const RESERVED: [&str; 8] = [
     "secondary-shift-z",
     "secondary-y",
     "secondary-q",
+    "secondary-h",
+    "secondary-alt-h",
+    "secondary-m",
 ];
 
 /// The shortcut waiting for its new keys.
@@ -71,7 +74,7 @@ fn binding_text(stroke: &Keystroke) -> Option<String> {
 /// Why `keys` cannot be given to the shortcut at `index`.
 fn refusal(index: usize, keys: &str, current: &[String]) -> Option<String> {
     if RESERVED.contains(&keys) {
-        return Some("Those keys are used for editing text or quitting.".into());
+        return Some("Those keys are used for editing text, the window or quitting.".into());
     }
     let taken = current
         .iter()
@@ -146,6 +149,16 @@ impl RootView {
         }
         let value = (keys != SHORTCUTS[index].keys).then_some(keys);
         self.set_preference(setting(index), value, window, cx);
+    }
+
+    /// Puts every shortcut back to its default.
+    pub(crate) fn reset_all_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.recording = None;
+        for index in 0..SHORTCUTS.len() {
+            if self.preferences.contains_key(&setting(index)) {
+                self.set_preference(setting(index), None, window, cx);
+            }
+        }
     }
 
     pub(crate) fn reset_shortcut(

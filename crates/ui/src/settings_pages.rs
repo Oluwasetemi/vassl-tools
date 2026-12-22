@@ -88,6 +88,7 @@ pub(crate) enum Control {
     NotesTemplate,
     /// The shortcut at this index of [`crate::actions::SHORTCUTS`].
     Shortcut(usize),
+    ResetShortcuts,
     LicenseEdition,
     LicenseExpiry,
     LicenseKey,
@@ -310,6 +311,11 @@ impl SettingsPage {
                     .map(|(index, shortcut)| {
                         row(shortcut.label, shortcut.description, Control::Shortcut(index))
                     })
+                    .chain([row(
+                        "Reset all shortcuts",
+                        "Puts every key back to its default.",
+                        Control::ResetShortcuts,
+                    )])
                     .collect(),
             }],
             Self::License => vec![Section {

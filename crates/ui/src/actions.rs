@@ -38,6 +38,8 @@ actions!(
         ShowAbout,
         /// Opens Settings on the Help page.
         ShowHelp,
+        /// Opens Settings on the What's new page.
+        ShowChangelog,
         /// Rebuilds the menus, so they show the current shortcuts.
         RefreshMenus,
     ]
@@ -64,7 +66,7 @@ impl Shortcut {
 }
 
 /// Every shortcut, in the order Settings lists them.
-pub const SHORTCUTS: [Shortcut; 17] = [
+pub const SHORTCUTS: [Shortcut; 18] = [
     Shortcut {
         id: "vassl::FocusSearch",
         keys: "secondary-k",
@@ -76,6 +78,12 @@ pub const SHORTCUTS: [Shortcut; 17] = [
         keys: "secondary-shift-f",
         label: "Search (alternative)",
         description: "The shortcut the previous app used for search.",
+    },
+    Shortcut {
+        id: "vassl::Find",
+        keys: "secondary-f",
+        label: "Find",
+        description: "Opens search, as in the previous app.",
     },
     Shortcut {
         id: "vassl::NewRecord",
@@ -180,6 +188,7 @@ pub fn key_bindings(keys: &[String]) -> Vec<KeyBinding> {
         .map(|(shortcut, keys)| match shortcut.id {
             "vassl::FocusSearch" => KeyBinding::new(keys, OpenSearch, None),
             "vassl::OpenGlobalSearch" => KeyBinding::new(keys, OpenSearch, None),
+            "vassl::Find" => KeyBinding::new(keys, OpenSearch, None),
             "vassl::NewRecord" => KeyBinding::new(keys, NewRecord, None),
             "vassl::OpenDashboard" => KeyBinding::new(keys, ShowDashboard, None),
             "vassl::OpenInventory" => KeyBinding::new(keys, ShowInventory, None),

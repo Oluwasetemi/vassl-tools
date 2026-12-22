@@ -51,6 +51,9 @@ pub(crate) struct ViewCtx<'a> {
     pub pricebook_filter_input: &'a gpui::Entity<InputState>,
     /// Filled with the ids of the rows drawn, for the arrow keys.
     pub row_ids: &'a std::cell::RefCell<Vec<i64>>,
+    pub main_scroll: &'a gpui::ScrollHandle,
+    /// Set when the selected row should be scrolled into view as it is next drawn.
+    pub reveal_selection: &'a std::rc::Rc<std::cell::Cell<bool>>,
     /// A spreadsheet import is running.
     pub importing: bool,
     pub licensing: &'a crate::license_view::Licensing,
@@ -124,33 +127,41 @@ pub(crate) fn main_content(
         .min_w_0()
         .child(
             div()
+                .relative()
                 .flex()
                 .flex_col()
                 .flex_1()
-                .gap_4()
-                .p(px(24.))
-                .overflow_y_scrollbar()
-                .child(page_header(
-                    theme,
-                    section,
-                    v.user,
-                    v.save,
-                    v.overlay_open,
-                    cx,
-                ))
-                .when(!metrics.is_empty(), |this| {
-                    this.child(
-                        div()
-                            .grid()
-                            .grid_cols(4)
-                            .gap_3()
-                            .children(metrics.into_iter().map(|metric| {
-                                MetricCard::new(metric.label, metric.value, metric.detail)
-                                    .theme(theme)
-                            })),
-                    )
-                })
-                .child(section_body(v, section, cx)),
+                .min_h_0()
+                .child(
+                    div()
+                        .id("main-scroll")
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .gap_4()
+                        .p(px(24.))
+                        .overflow_y_scroll()
+                        .track_scroll(v.main_scroll)
+                        .child(page_header(
+                            theme,
+                            section,
+                            v.user,
+                            v.save,
+                            v.overlay_open,
+                            cx,
+                        ))
+                        .when(!metrics.is_empty(), |this| {
+                            this.child(div().grid().grid_cols(4).gap_3().children(
+                                metrics.into_iter().map(|metric| {
+                                    MetricCard::new(metric.label, metric.value, metric.detail)
+                                        .theme(theme)
+                                }),
+                            ))
+                        })
+                        .child(section_body(v, section, cx)),
+                )
+                .vertical_scrollbar(v.main_scroll),
         )
         .child(status_bar(section, v.user, v.data))
 }

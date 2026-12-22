@@ -502,6 +502,19 @@ fn control(v: &ViewCtx<'_>, control: Control, cx: &mut Context<RootView>) -> Any
         Control::ValidityDays => field(&form.validity_days, 120., read_only),
         Control::NotesTemplate => field(&form.notes_template, 280., read_only),
         Control::Shortcut(index) => shortcut_control(v, index, cx),
+        Control::ResetShortcuts => div()
+            .debug_selector(|| "reset-shortcuts".into())
+            .child(
+                Button::new("settings-reset-shortcuts")
+                    .outline()
+                    .small()
+                    .tab_stop(!v.overlay_open)
+                    .label("Reset all")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.reset_all_shortcuts(window, cx);
+                    })),
+            )
+            .into_any_element(),
         Control::AddUser => Button::new("settings-add-user")
             .primary()
             .small()
